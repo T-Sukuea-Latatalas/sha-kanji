@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { HelpCircle, PenTool, Search, X } from 'lucide-react';
+import { HelpCircle, PenTool, ScanSearch, Search, X } from 'lucide-react';
 import { Handedness, KanjiEntry, LearnedSample, RecognitionCandidate } from '../types/kanji';
-import { filterKanjiEntries, getUnicodeHex } from '../utils/kanjiLogic';
+import { filterKanjiEntries, getUnicodeHex, splitWordChars } from '../utils/kanjiLogic';
+import {
+  computeFourCornerFromCanvasStrokes,
+  detectFourCornerForKanji,
+  FourCornerDetectionResult,
+} from '../utils/fourCornerDetector';
 import { KanjiCanvas, KanjiCanvasHandle } from './KanjiCanvas';
 import { recognizeHandwriting } from '../utils/handwritingEngine';
 
@@ -33,6 +38,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [isRecognizing, setIsRecognizing] = useState(false);
   const [drawCandidates, setDrawCandidates] = useState<RecognitionCandidate[]>([]);
   const [drawNotice, setDrawNotice] = useState<string | null>(null);
+  const [fcResult, setFcResult] = useState<FourCornerDetectionResult | null>(null);
+  const [fcLookupChar, setFcLookupChar] = useState('');
+  const [fcLookupBusy, setFcLookupBusy] = useState(false);
+  const [fcLookupResult, setFcLookupResult] = useState<FourCornerDetectionResult | null>(null);
 
   useEffect(() => {
     if (initialOpenDraw) setShowDrawPanel(true);
@@ -46,10 +55,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
     [entries]
   );
 
-  const knownKanjiList = useMemo(
-    () => Array.from(new Set(entries.map((e) => e.kanji))),
-    [entries]
-  );
+  const knownKanjiList = useMemo(() => {
+    const set = new Set<string>();
+    entries.forEach((e) => {
+      splitWordChars(e.word).forEach((ch) => set.add(ch));
+    });
+    return Array.from(set);
+  }, [entries]);
 
   const parsedStrokes = strokesInput.trim() ? parseInt(strokesInput.trim(), 10) : null;
 
@@ -95,9 +107,27 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
   };
 
+  const handleDetectDrawFourCorner = () => {
+    const strokes = canvasRef.current?.getStrokes() ?? [];
+    const res = computeFourCornerFromCanvasStrokes(strokes);
+    setFcResult(res);
+  };
+
+  const handleLookupFourCorner = async () => {
+    const ch = fcLookupChar.trim();
+    if (!ch) return;
+    setFcLookupBusy(true);
+    try {
+      const res = await detectFourCornerForKanji(ch, entries);
+      setFcLookupResult(res);
+    } finally {
+      setFcLookupBusy(false);
+    }
+  };
+
   const applyCandidate = (ch: string) => {
     setQuery(ch);
-    const matched = entries.find((e) => e.kanji === ch);
+    const matched = entries.find((e) => e.word === ch || e.word.includes(ch));
     if (matched) {
       onPickEntry(matched);
     }
@@ -140,14 +170,24 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 darkMode={darkMode}
                 sizeLabel="検索したい漢字を書く升目"
               />
-              <button
-                type="button"
-                onClick={handleDrawSearch}
-                disabled={isRecognizing}
-                className="mt-3 w-full rounded-lg bg-[var(--accent-ai)] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-ai-hover)] disabled:opacity-60"
-              >
-                {isRecognizing ? '文字を探しています…' : 'この文字を検索する'}
-              </button>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={handleDrawSearch}
+                  disabled={isRecognizing}
+                  className="w-full rounded-lg bg-[var(--accent-ai)] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-ai-hover)] disabled:opacity-60"
+                >
+                  {isRecognizing ? '文字を探しています…' : 'この文字を検索する'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDetectDrawFourCorner}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5 text-sm font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <ScanSearch className="h-4 w-4 text-[var(--accent-ai)]" />
+                  四角号碼を検出
+                </button>
+              </div>
             </div>
 
             <div className={`space-y-4 md:col-span-7 ${candOrderClass}`}>
@@ -165,7 +205,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               {drawCandidates.length > 0 ? (
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
                   {drawCandidates.map((cand) => {
-                    const inCatalog = entries.some((e) => e.kanji === cand.kanji);
+                    const inCatalog = entries.some((e) => e.word.includes(cand.kanji));
                     return (
                       <button
                         key={cand.kanji}
@@ -187,7 +227,57 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-                  升目に文字を書いて「この文字を検索する」を押してください。
+                  升目に文字を書いて「この文字を検索する」または「四角号碼を検出」を押してください。
+                </div>
+              )}
+
+              {fcResult && (
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[var(--text-ink)]">
+                      検出した四角号碼
+                    </div>
+                    {fcResult.code && (
+                      <span className="font-mono text-lg font-semibold tabular-nums tracking-widest text-[var(--accent-ai)]">
+                        {fcResult.code}
+                      </span>
+                    )}
+                  </div>
+                  {fcResult.corners.length > 0 && (
+                    <div className="grid grid-cols-5 gap-1.5 text-center text-[11px]">
+                      {fcResult.corners.map((c) => (
+                        <div
+                          key={c.corner}
+                          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-1.5"
+                        >
+                          <div className="text-[10px] text-[var(--text-muted)]">{c.corner}</div>
+                          <div className="font-mono text-sm font-semibold text-[var(--text-ink)]">
+                            {c.digit}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">{c.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-[var(--text-muted)]">{fcResult.note}</p>
+                  {fcResult.code && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFourCorner(fcResult.code)}
+                        className="rounded-md bg-[var(--accent-ai)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)]"
+                      >
+                        この号碼で検索
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFourCorner(fcResult.code.slice(0, 2))}
+                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
+                      >
+                        先頭2桁（{fcResult.code.slice(0, 2)}）で探す
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -264,21 +354,85 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
 
         {showFcGuide && (
-          <div className="mt-4 rounded-lg bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
-            <div className="font-semibold text-[var(--text-ink)]">
-              四角号碼の数字の目安（左上・右上・左下・右下の順）
+          <div className="mt-4 rounded-lg bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)] space-y-4">
+            <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="font-semibold text-[var(--text-ink)]">
+                  漢字から四角号碼を検出
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  収録済みの語彙は登録値を、未収録の漢字は筆画から自動算出した目安を表示します。
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="text"
+                  maxLength={2}
+                  value={fcLookupChar}
+                  onChange={(e) => setFcLookupChar(e.target.value)}
+                  placeholder="例：永"
+                  aria-label="四角号碼を検出する漢字"
+                  className="w-20 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-kyokasho text-sm text-center text-[var(--text-ink)]"
+                />
+                <button
+                  type="button"
+                  disabled={fcLookupBusy || !fcLookupChar.trim()}
+                  onClick={handleLookupFourCorner}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-ai)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <ScanSearch className="h-3.5 w-3.5" />
+                  {fcLookupBusy ? '検出中…' : '検出する'}
+                </button>
+              </div>
             </div>
-            <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 font-mono sm:grid-cols-5">
-              <span>0：頭（点と横棒）</span>
-              <span>1：横（横棒・はね）</span>
-              <span>2：垂（縦棒・払い）</span>
-              <span>3：点（点・右払い）</span>
-              <span>4：叉（交差する線）</span>
-              <span>5：挿（縦が横を貫く）</span>
-              <span>6：方（四角い囲み）</span>
-              <span>7：角（折れた角）</span>
-              <span>8：八（ハの字）</span>
-              <span>9：小（小さな開き）</span>
+
+            {fcLookupResult && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    {fcLookupResult.code ? (
+                      <span className="font-mono text-base font-semibold tabular-nums tracking-widest text-[var(--accent-ai)]">
+                        {fcLookupResult.code}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[var(--accent-shu)]">検出できませんでした</span>
+                    )}
+                    {fcLookupResult.corners.length > 0 && (
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {fcLookupResult.corners.map((c) => `${c.corner}:${c.label}`).join(' · ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">{fcLookupResult.note}</div>
+                </div>
+                {fcLookupResult.code && (
+                  <button
+                    type="button"
+                    onClick={() => setFourCorner(fcLookupResult.code)}
+                    className="rounded-md border border-[var(--accent-ai)]/40 bg-[var(--accent-ai-soft)] px-3 py-1 text-xs font-medium text-[var(--accent-ai)] hover:border-[var(--accent-ai)] whitespace-nowrap"
+                  >
+                    検索欄に入れる
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div>
+              <div className="font-semibold text-[var(--text-ink)]">
+                四角号碼の数字の目安（左上・右上・左下・右下の順）
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 font-mono sm:grid-cols-5">
+                <span>0：頭（点と横棒）</span>
+                <span>1：横（横棒・はね）</span>
+                <span>2：垂（縦棒・払い）</span>
+                <span>3：点（点・右払い）</span>
+                <span>4：叉（交差する線）</span>
+                <span>5：挿（縦が横を貫く）</span>
+                <span>6：方（四角い囲み）</span>
+                <span>7：角（折れた角）</span>
+                <span>8：八（ハの字）</span>
+                <span>9：小（小さな開き）</span>
+              </div>
             </div>
           </div>
         )}
@@ -307,23 +461,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
               onClick={() => onPickEntry(entry)}
               className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-left transition-colors hover:border-[var(--accent-ai)]/50"
             >
-              <div className="flex items-start gap-4">
-                <span className="font-kyokasho text-4xl font-semibold leading-none text-[var(--text-ink)]">
-                  {entry.kanji}
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-kyokasho text-2xl font-semibold leading-snug text-[var(--text-ink)] tracking-wide">
+                  {entry.word}
                 </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-kyokasho text-base font-semibold text-[var(--text-ink)]">
-                      {entry.word}
-                    </span>
-                    <span className="text-xs text-[var(--text-muted)]">{entry.reading}</span>
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)] line-clamp-2">
-                    {entry.meaning}
-                  </p>
-                </div>
+                <span className="text-xs text-[var(--text-muted)] shrink-0">
+                  {entry.reading}
+                </span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-2 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs leading-relaxed text-[var(--text-muted)] line-clamp-2">
+                {entry.meaning}
+              </p>
+              <div className="mt-auto flex flex-wrap items-center gap-x-2 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
                 <span>第{entry.chapter}章</span>
                 <span aria-hidden="true">·</span>
                 <span>部首 {entry.radical}</span>
@@ -332,7 +481,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">{entry.fourCorner}</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{getUnicodeHex(entry.kanji)}</span>
+                <span className="font-mono tabular-nums">{getUnicodeHex(entry.word)}</span>
               </div>
             </button>
           ))}
@@ -340,7 +489,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       ) : (
         <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-12 text-center">
           <p className="text-sm font-medium text-[var(--text-ink)]">
-            条件に合う漢字が見つかりません
+            条件に合う語彙が見つかりません
           </p>
           <p className="mt-1.5 text-xs text-[var(--text-muted)]">
             読みや四角号碼の桁を短くするか、「条件をすべて消す」からお試しください。

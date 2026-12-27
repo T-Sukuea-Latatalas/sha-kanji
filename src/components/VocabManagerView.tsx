@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Download,
@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ScanSearch,
   ShieldAlert,
   Trash2,
   Upload,
@@ -21,6 +22,7 @@ import {
   extractSpreadsheetId,
   hiraganaToKatakana,
 } from '../utils/kanjiLogic';
+import { detectFourCornerForKanji } from '../utils/fourCornerDetector';
 import {
   appendSheetEntry,
   createVocabularySpreadsheet,
@@ -30,6 +32,7 @@ import {
   SheetsApiError,
 } from '../utils/googleSheetsApi';
 import { isAdminUser } from '../utils/firebaseAuth';
+import { GlobalVocabSourceConfig } from '../utils/firestoreSync';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -43,6 +46,13 @@ interface VocabManagerViewProps {
   accessToken: string | null;
   isSigningIn: boolean;
   authNotice: string | null;
+  globalVocabSource: GlobalVocabSourceConfig | null;
+  onPublishGlobalVocab: (params: {
+    spreadsheetId: string;
+    title: string;
+    sheetTab: string;
+    entries: KanjiEntry[];
+  }) => Promise<void>;
   onSignIn: () => void;
   onSignOut: () => void;
   onTokenExpired: () => void;
@@ -58,12 +68,20 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
   accessToken,
   isSigningIn,
   authNotice,
+  globalVocabSource,
+  onPublishGlobalVocab,
   onSignIn,
   onSignOut,
   onTokenExpired,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [sheetUrlInput, setSheetUrlInput] = useState('');
+  const autoLoadedRef = useRef<string | null>(null);
+  const [sheetUrlInput, setSheetUrlInput] = useState(
+    () =>
+      globalVocabSource?.spreadsheetId
+        ? `https://docs.google.com/spreadsheets/d/${globalVocabSource.spreadsheetId}/edit`
+        : ''
+  );
   const [newSheetTitle, setNewSheetTitle] = useState('写。 語彙一覧');
   const [sheetMeta, setSheetMeta] = useState<SheetMetadata | null>(null);
   const [selectedTab, setSelectedTab] = useState('');
@@ -77,7 +95,6 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
 
   const [newChapter, setNewChapter] = useState('1');
   const [newChapterTitle] = useState('自然と思索');
-  const [newKanji, setNewKanji] = useState('');
   const [newWord, setNewWord] = useState('');
   const [newReading, setNewReading] = useState('');
   const [newMeaning, setNewMeaning] = useState('');
@@ -85,9 +102,83 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
   const [newRadical, setNewRadical] = useState('');
   const [newStrokes, setNewStrokes] = useState('');
   const [newFourCorner, setNewFourCorner] = useState('');
+  const [detectingFc, setDetectingFc] = useState(false);
   const [localMessage, setLocalMessage] = useState<string | null>(null);
 
   const isAdmin = isAdminUser(user);
+
+  // Sync URL field if globalVocabSource loads after mount
+  useEffect(() => {
+    if (globalVocabSource?.spreadsheetId && !sheetUrlInput) {
+      setSheetUrlInput(
+        `https://docs.google.com/spreadsheets/d/${globalVocabSource.spreadsheetId}/edit`
+      );
+    }
+  }, [globalVocabSource?.spreadsheetId, sheetUrlInput]);
+
+  // Automatically fetch latest rows from the globally registered Google Sheet once admin connects
+  useEffect(() => {
+    if (!isAdmin || !accessToken || !globalVocabSource?.spreadsheetId) return;
+    const key = `${globalVocabSource.spreadsheetId}:${globalVocabSource.sheetTab}`;
+    if (autoLoadedRef.current === key) return;
+    autoLoadedRef.current = key;
+
+    let active = true;
+    setSheetBusy(true);
+    setSheetError(null);
+    setSheetMessage(null);
+
+    (async () => {
+      try {
+        const meta = await fetchSpreadsheetMetadata(
+          globalVocabSource.spreadsheetId,
+          accessToken
+        );
+        if (!active) return;
+        setSheetMeta(meta);
+        const preferredTab = meta.sheets.some((s) => s.title === globalVocabSource.sheetTab)
+          ? globalVocabSource.sheetTab
+          : meta.sheets[0]?.title ?? '';
+        setSelectedTab(preferredTab);
+
+        if (preferredTab) {
+          const res = await readSheetEntries(meta.spreadsheetId, preferredTab, accessToken);
+          if (!active) return;
+          setLiveSheetRows(res.entries);
+          if (res.entries.length > 0) {
+            onEntriesChange(res.entries, `共通表（${meta.title}）`);
+            await onPublishGlobalVocab({
+              spreadsheetId: meta.spreadsheetId,
+              title: meta.title,
+              sheetTab: preferredTab,
+              entries: res.entries,
+            });
+            setSheetMessage(
+              `全員共通の表「${meta.title}」（${preferredTab}）から最新の ${res.entries.length} 件を自動で読み込み、全端末へ共有しました。`
+            );
+          } else {
+            setSheetMessage(`「${meta.title}」（${preferredTab}）に有効な語彙行がまだありません。`);
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof SheetsApiError) {
+          setSheetError(err.message);
+          if (err.status === 401 || err.status === 403) {
+            onTokenExpired();
+          }
+        } else if (err instanceof Error) {
+          setSheetError(err.message);
+        }
+      } finally {
+        if (active) setSheetBusy(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, accessToken, globalVocabSource?.spreadsheetId, globalVocabSource?.sheetTab]);
 
   // Strict Admin Gate: signed out
   if (!user) {
@@ -243,9 +334,21 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
       if (firstTab) {
         const res = await readSheetEntries(meta.spreadsheetId, firstTab, accessToken);
         setLiveSheetRows(res.entries);
-        setSheetMessage(
-          `「${meta.title}」（${firstTab}）から ${res.entries.length} 件の語彙を読み込みました。`
-        );
+        autoLoadedRef.current = `${meta.spreadsheetId}:${firstTab}`;
+        if (res.entries.length > 0) {
+          onEntriesChange(res.entries, `共通表（${meta.title}）`);
+          await onPublishGlobalVocab({
+            spreadsheetId: meta.spreadsheetId,
+            title: meta.title,
+            sheetTab: firstTab,
+            entries: res.entries,
+          });
+          setSheetMessage(
+            `「${meta.title}」（${firstTab}）から ${res.entries.length} 件を読み込み、全員共通の最新表として登録しました。`
+          );
+        } else {
+          setSheetMessage(`「${meta.title}」（${firstTab}）に有効な語彙行がありません。`);
+        }
       } else {
         setLiveSheetRows([]);
       }
@@ -265,7 +368,21 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
     try {
       const res = await readSheetEntries(sheetMeta.spreadsheetId, tabTitle, accessToken);
       setLiveSheetRows(res.entries);
-      setSheetMessage(`「${tabTitle}」から ${res.entries.length} 件を読み込みました。`);
+      autoLoadedRef.current = `${sheetMeta.spreadsheetId}:${tabTitle}`;
+      if (res.entries.length > 0) {
+        onEntriesChange(res.entries, `共通表（${sheetMeta.title}）`);
+        await onPublishGlobalVocab({
+          spreadsheetId: sheetMeta.spreadsheetId,
+          title: sheetMeta.title,
+          sheetTab: tabTitle,
+          entries: res.entries,
+        });
+        setSheetMessage(
+          `「${tabTitle}」から最新の ${res.entries.length} 件を読み込み、全員へ共有しました。`
+        );
+      } else {
+        setSheetMessage(`「${tabTitle}」には有効な語彙行がまだありません。`);
+      }
     } catch (err) {
       handleSheetErr(err);
     } finally {
@@ -284,11 +401,18 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
       const tabName = meta.sheets[0]?.title ?? '語彙一覧';
       setSelectedTab(tabName);
       setLiveSheetRows(entries);
+      autoLoadedRef.current = `${meta.spreadsheetId}:${tabName}`;
       setSheetUrlInput(
         `https://docs.google.com/spreadsheets/d/${meta.spreadsheetId}/edit`
       );
+      await onPublishGlobalVocab({
+        spreadsheetId: meta.spreadsheetId,
+        title: meta.title,
+        sheetTab: tabName,
+        entries,
+      });
       setSheetMessage(
-        `新しい表「${meta.title}」を作成し、現在の語彙 ${entries.length} 件を書き込みました。`
+        `新しい共通表「${meta.title}」を作成し、語彙 ${entries.length} 件を全員へ共有しました。`
       );
     } catch (err) {
       handleSheetErr(err);
@@ -312,21 +436,33 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
           accessToken
         );
         setLiveSheetRows(entries);
+        await onPublishGlobalVocab({
+          spreadsheetId: sheetMeta.spreadsheetId,
+          title: sheetMeta.title,
+          sheetTab: selectedTab,
+          entries,
+        });
         setSheetMessage(
-          `「${sheetMeta.title}」（${selectedTab}）を ${entries.length} 件で更新しました。`
+          `「${sheetMeta.title}」（${selectedTab}）を ${entries.length} 件で更新し、全員共通の語彙にも反映しました。`
         );
       },
     });
   };
 
-  const handleApplySheetToApp = () => {
-    if (liveSheetRows.length === 0) return;
+  const handleApplySheetToApp = async () => {
+    if (liveSheetRows.length === 0 || !sheetMeta) return;
     onEntriesChange(
       liveSheetRows,
-      `Google スプレッドシート（${sheetMeta?.title ?? ''}）`
+      `Google スプレッドシート（${sheetMeta.title}）`
     );
+    await onPublishGlobalVocab({
+      spreadsheetId: sheetMeta.spreadsheetId,
+      title: sheetMeta.title,
+      sheetTab: selectedTab || sheetMeta.sheets[0]?.title || '語彙一覧',
+      entries: liveSheetRows,
+    });
     setSheetMessage(
-      `読み込んだ ${liveSheetRows.length} 件を「写。」の学習語彙に反映しました。`
+      `読み込んだ ${liveSheetRows.length} 件を全員共通の学習語彙に反映しました。`
     );
   };
 
@@ -345,23 +481,43 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
     }
   };
 
+  const handleDetectFourCorner = async () => {
+    const ch = Array.from(newWord.trim())[0] ?? '';
+    if (!ch) {
+      setLocalMessage('先に「語彙」を入力してください。');
+      return;
+    }
+    setDetectingFc(true);
+    try {
+      const res = await detectFourCornerForKanji(ch, entries);
+      if (res.code) {
+        setNewFourCorner(res.code);
+        setLocalMessage(`「${ch}」の四角号碼を ${res.code} と検出しました。${res.note}`);
+      } else {
+        setLocalMessage(res.note);
+      }
+    } finally {
+      setDetectingFc(false);
+    }
+  };
+
   const handleAddEntry = (e: React.FormEvent) => {
     e.preventDefault();
-    const k = newKanji.trim();
     const w = newWord.trim();
     const r = newReading.trim();
-    if (!k && !w) return;
+    if (!w) return;
 
+    const leadChar = Array.from(w)[0] || '一';
     const entry: KanjiEntry = {
       id: `custom-${Date.now()}`,
       chapter: Math.max(1, parseInt(newChapter, 10) || 1),
       chapterTitle: newChapterTitle,
-      kanji: k ? k[0] : w[0],
-      word: w || k,
-      reading: r || w || k,
-      katakana: hiraganaToKatakana(r || w || k),
+      kanji: leadChar,
+      word: w,
+      reading: r || w,
+      katakana: hiraganaToKatakana(r || w),
       meaning: newMeaning.trim() || '追加した語彙',
-      example: newExample.trim() || `${w || k}を使った例文です。`,
+      example: newExample.trim() || `${w}を使った例文です。`,
       radical: newRadical.trim() || '一',
       radicalName: newRadical.trim() || '未指定',
       radicalStrokes: 1,
@@ -395,7 +551,6 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
       });
     }
 
-    setNewKanji('');
     setNewWord('');
     setNewReading('');
     setNewMeaning('');
@@ -489,6 +644,23 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             </a>
           )}
         </div>
+
+        {globalVocabSource && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-ai)]/30 bg-[var(--accent-ai-soft)] px-4 py-3 text-xs text-[var(--accent-ai)]">
+            <span>
+              全員共通の登録表：<strong>{globalVocabSource.title}</strong>（{globalVocabSource.sheetTab}）· {globalVocabSource.entryCount} 語
+            </span>
+            <a
+              href={`https://docs.google.com/spreadsheets/d/${globalVocabSource.spreadsheetId}/edit`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-medium underline whitespace-nowrap"
+            >
+              表を開く
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        )}
 
         {sheetError && (
           <div
@@ -623,8 +795,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
                   <thead className="bg-[var(--bg-canvas)] text-[var(--text-muted)]">
                     <tr>
                       <th className="px-3 py-2 font-medium">章</th>
-                      <th className="px-3 py-2 font-medium">漢字</th>
-                      <th className="px-3 py-2 font-medium">熟語</th>
+                      <th className="px-3 py-2 font-medium">語彙</th>
                       <th className="px-3 py-2 font-medium">読み</th>
                       <th className="px-3 py-2 font-medium">例文</th>
                       <th className="px-3 py-2 font-medium">四角号碼</th>
@@ -634,8 +805,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
                     {liveSheetRows.slice(0, 12).map((row) => (
                       <tr key={row.id}>
                         <td className="px-3 py-2 tabular-nums">{row.chapter}</td>
-                        <td className="px-3 py-2 font-kyokasho text-base">{row.kanji}</td>
-                        <td className="px-3 py-2 font-medium">{row.word}</td>
+                        <td className="px-3 py-2 font-kyokasho text-base font-medium">{row.word}</td>
                         <td className="px-3 py-2 text-[var(--text-muted)]">{row.reading}</td>
                         <td className="px-3 py-2 max-w-[280px] truncate text-[var(--text-muted)]">
                           {row.example}
@@ -715,18 +885,10 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
         <form onSubmit={handleAddEntry} className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] pt-5 sm:grid-cols-2 lg:grid-cols-4">
           <input
             type="text"
-            value={newKanji}
-            onChange={(e) => setNewKanji(e.target.value)}
-            placeholder="対象漢字（例：写）"
-            aria-label="対象漢字"
-            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
-          />
-          <input
-            type="text"
             value={newWord}
             onChange={(e) => setNewWord(e.target.value)}
-            placeholder="熟語（例：写実）"
-            aria-label="熟語"
+            placeholder="語彙（例：写実）"
+            aria-label="語彙"
             className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
           />
           <input
@@ -772,15 +934,26 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
               className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
             />
           </div>
-          <input
-            type="text"
-            maxLength={5}
-            value={newFourCorner}
-            onChange={(e) => setNewFourCorner(e.target.value.replace(/[^0-9]/g, ''))}
-            placeholder="四角号碼（5桁）"
-            aria-label="四角号碼"
-            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
-          />
+          <div className="flex min-w-0 gap-2">
+            <input
+              type="text"
+              maxLength={5}
+              value={newFourCorner}
+              onChange={(e) => setNewFourCorner(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="四角号碼（5桁）"
+              aria-label="四角号碼"
+              className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
+            />
+            <button
+              type="button"
+              disabled={detectingFc || !newWord.trim()}
+              onClick={handleDetectFourCorner}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <ScanSearch className="h-3.5 w-3.5 text-[var(--accent-ai)]" />
+              {detectingFc ? '中…' : '検出'}
+            </button>
+          </div>
           <div className="flex min-w-0 gap-2">
             <input
               type="number"
@@ -793,7 +966,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             />
             <button
               type="submit"
-              disabled={!newKanji.trim() && !newWord.trim()}
+              disabled={!newWord.trim()}
               className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-ai)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-ai-hover)] disabled:opacity-40 whitespace-nowrap"
             >
               <Plus className="h-4 w-4 shrink-0" />

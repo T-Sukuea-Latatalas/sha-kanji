@@ -30,6 +30,7 @@ interface PracticeViewProps {
   onSelectEntry: (entry: KanjiEntry) => void;
   learnedSamples: LearnedSample[];
   onLearnedSamplesChange: (next: LearnedSample[]) => void;
+  onLearnedSampleAdded?: (sample: LearnedSample) => void;
   handedness: Handedness;
   darkMode: boolean;
   onRecordStudyEvent: (event: 'practice' | 'learned') => void;
@@ -52,6 +53,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   onSelectEntry,
   learnedSamples,
   onLearnedSamplesChange,
+  onLearnedSampleAdded,
   handedness,
   darkMode,
   onRecordStudyEvent,
@@ -72,18 +74,17 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
   const wordChars = useMemo(() => splitWordChars(selectedEntry.word), [selectedEntry.word]);
   const safeActiveIdx = Math.min(activeCharIndex, Math.max(0, wordChars.length - 1));
-  const activeChar = wordChars[safeActiveIdx] ?? selectedEntry.kanji;
+  const activeChar = wordChars[safeActiveIdx] ?? '';
 
   const currentIdx = useMemo(
     () => entries.findIndex((e) => e.id === selectedEntry.id),
     [entries, selectedEntry.id]
   );
 
-  // Include every character across all vocabulary words so non-primary kanji match cleanly
+  // Include every character across all vocabulary words
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
-      set.add(e.kanji);
       splitWordChars(e.word).forEach((ch) => set.add(ch));
     });
     return Array.from(set);
@@ -194,6 +195,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
       currentSamples: learnedSamples,
     });
     onLearnedSamplesChange(updated);
+    const newest = updated[updated.length - 1];
+    if (newest && onLearnedSampleAdded) {
+      onLearnedSampleAdded(newest);
+    }
     onRecordStudyEvent('learned');
     const totalForChar = updated.filter((s) => s.kanji === ch).length;
     setFeedbackBanner(
@@ -450,10 +455,6 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
             <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
               <span>
-                代表字 <strong className="font-kyokasho font-semibold text-[var(--text-ink)]">{selectedEntry.kanji}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
                 部首 <strong className="font-kyokasho font-semibold text-[var(--text-ink)]">{selectedEntry.radical}</strong>（{selectedEntry.radicalName}）
               </span>
               <span aria-hidden="true">·</span>
@@ -466,7 +467,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {getUnicodeHex(selectedEntry.kanji)}
+                {getUnicodeHex(selectedEntry.word)}
               </span>
             </div>
 

@@ -67,7 +67,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }> = [
     {
       title: '学び場を開く',
-      desc: `「${selectedEntry.kanji}」（${selectedEntry.word}）の書き練習と書き順`,
+      desc: `「${selectedEntry.word}」（${selectedEntry.reading}）の書き練習と書き順`,
       icon: <PenTool className="h-4 w-4 text-[var(--accent-ai)]" />,
       onClick: () => onNavigate('practice'),
     },
@@ -115,7 +115,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="mt-1 font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] sm:text-4xl"
             style={{ textWrap: 'balance' }}
           >
-            {settings.userName} さん、今日も一文字ずつ。
+            <span className="font-sans">{settings.userName}</span> さん、今日も一文字ずつ。
           </h1>
           <p className="mt-2 text-sm text-[var(--text-muted)]">
             漢字を、感じろ。— 今日の歩みと一週間の積み重ねを確認できます。

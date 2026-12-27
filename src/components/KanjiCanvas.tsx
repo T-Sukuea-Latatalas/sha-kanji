@@ -5,6 +5,7 @@ import { Eraser, Undo2 } from 'lucide-react';
 export interface KanjiCanvasHandle {
   getCanvas: () => HTMLCanvasElement | null;
   getStrokeCount: () => number;
+  getStrokes: () => StrokePath[];
   clear: () => void;
   hasInk: () => boolean;
 }
@@ -124,6 +125,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
     () => ({
       getCanvas: () => canvasRef.current,
       getStrokeCount: () => strokesRef.current.length,
+      getStrokes: () => strokesRef.current.map((s) => [...s]),
       clear: handleClear,
       hasInk: () => strokesRef.current.length > 0,
     }),

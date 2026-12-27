@@ -79,7 +79,6 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
-      set.add(e.kanji);
       splitWordChars(e.word).forEach((ch) => set.add(ch));
     });
     return Array.from(set);

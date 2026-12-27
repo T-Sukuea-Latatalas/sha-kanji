@@ -6,10 +6,12 @@
   --font-display:
     "UD Digi Kyokasho N-R", "UD Digi Kyokasho NK-R", "UD Digi Kyokasho NP-R",
     "YuKyokasho", "YuKyokasho Yoko", "HGKyokashotai", "HGP教科書体",
+    "Helvetica Neue", Arial, "Liberation Sans", "Segoe UI",
     "Klee One", "Hiragino Mincho ProN", serif;
   --font-kyokasho:
     "UD Digi Kyokasho N-R", "UD Digi Kyokasho NK-R", "UD Digi Kyokasho NP-R",
     "YuKyokasho", "YuKyokasho Yoko", "HGKyokashotai", "HGP教科書体",
+    "Helvetica Neue", Arial, "Liberation Sans", "Segoe UI",
     "Klee One", "Hiragino Mincho ProN", serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }

@@ -22,9 +22,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange }
         </p>
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Controls */}
-        <div className="space-y-6 lg:col-span-7">
+      <div className="max-w-3xl space-y-6">
           {/* Profile: ユーザー名と二つ名 */}
           <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
             <h2 className="text-base font-semibold text-[var(--text-ink)]">
@@ -198,56 +196,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange }
               })}
             </div>
           </section>
-        </div>
-
-        {/* Right: Live Preview */}
-        <aside className="lg:col-span-5">
-          <div className="sticky top-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
-            <div className="text-xs font-medium text-[var(--text-muted)]">
-              表示の確認（教科書体）
-            </div>
-
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 text-center space-y-3">
-              <div className="font-kyokasho text-6xl text-[var(--text-ink)] leading-none">
-                写
-              </div>
-              <div className="font-kyokasho text-lg text-[var(--text-ink)]">
-                永・令・北・道・心・糸
-              </div>
-              <p className="text-xs text-[var(--text-muted)]">
-                はらい・はね・とめの形を教科書体で表示しています。
-              </p>
-            </div>
-
-            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">名乗り</span>
-                <span className="font-medium text-[var(--text-ink)]">
-                  {settings.epithet ? `${settings.epithet} · ` : ''}
-                  {settings.userName || '未設定'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">明暗</span>
-                <span className="font-medium text-[var(--text-ink)]">
-                  {settings.themeMode === 'dark' ? 'ダークモード' : 'ライトモード'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">背景色</span>
-                <span className="font-medium text-[var(--text-ink)]">
-                  {BACKGROUND_TONES.find((t) => t.value === settings.backgroundTone)?.label}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">画面配置</span>
-                <span className="font-medium text-[var(--text-ink)]">
-                  {settings.handedness === 'left' ? '左利き配置' : '右利き配置'}
-                </span>
-              </div>
-            </div>
-          </div>
-        </aside>
       </div>
     </div>
   );

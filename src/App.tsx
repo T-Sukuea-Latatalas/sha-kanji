@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Home,
@@ -30,6 +30,7 @@ import {
 import {
   clearLearnedSamples,
   loadLearnedSamples,
+  saveLearnedSamples,
 } from './utils/handwritingEngine';
 import {
   clearAccessToken,
@@ -40,7 +41,23 @@ import {
   isAdminUser,
 } from './utils/firebaseAuth';
 import {
+  clearCloudLearnedSamples,
+  createCloudUserProfile,
+  fetchCloudLearnedSamples,
+  fetchGlobalVocabEntries,
+  GlobalVocabSourceConfig,
+  publishGlobalVocabToCloud,
+  recordDailyStudyEventCloud,
+  saveCloudLearnedSample,
+  subscribeDailyLogs,
+  subscribeGlobalVocabSource,
+  subscribeUserProfile,
+  testFirestoreConnection,
+  updateCloudUserProfile,
+} from './utils/firestoreSync';
+import {
   applyStudyEvent,
+  getLocalDateKey,
   getRegisteredProfile,
   loadSettings,
   loadSidebarOpen,
@@ -60,6 +77,7 @@ import { SettingsView } from './components/SettingsView';
 import { VocabManagerView } from './components/VocabManagerView';
 
 const VOCAB_STORAGE_KEY = 'sha_active_vocab_v1';
+const VOCAB_VERSION_KEY = 'sha_vocab_version_v1';
 
 const MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'ホーム', icon: Home },
@@ -81,6 +99,27 @@ function loadSavedVocab(): KanjiEntry[] {
     // ignore storage errors
   }
   return KANJI_CATALOG;
+}
+
+function loadSavedVocabVersion(): number {
+  try {
+    const raw = window.localStorage.getItem(VOCAB_VERSION_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveVocabCache(next: KanjiEntry[], versionMs?: number) {
+  try {
+    window.localStorage.setItem(VOCAB_STORAGE_KEY, JSON.stringify(next));
+    if (versionMs !== undefined) {
+      window.localStorage.setItem(VOCAB_VERSION_KEY, String(versionMs));
+    }
+  } catch {
+    // ignore quota errors
+  }
 }
 
 export default function App() {
@@ -105,17 +144,28 @@ export default function App() {
     loadStudyLogs()
   );
 
-  // Firebase Auth & per-uid onboarding registration state
+  // Firebase Auth, cloud profile sync, and global shared vocabulary state
   const [authReady, setAuthReady] = useState(false);
+  const [cloudProfileLoaded, setCloudProfileLoaded] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profileRegistered, setProfileRegistered] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [globalVocabSource, setGlobalVocabSource] =
+    useState<GlobalVocabSourceConfig | null>(null);
+
+  const profileSyncTimerRef = useRef<number | null>(null);
+  const lastFetchedVocabVersionRef = useRef<number>(loadSavedVocabVersion());
 
   const isDark = settings.themeMode === 'dark';
   const isLeftHanded = settings.handedness === 'left';
   const isAdmin = isAdminUser(user);
+
+  // Startup Firestore connectivity check
+  useEffect(() => {
+    testFirestoreConnection();
+  }, []);
 
   // Apply light/dark class and paper tone attribute onto <html>
   useEffect(() => {
@@ -129,35 +179,156 @@ export default function App() {
     saveSettings(settings);
   }, [settings, isDark]);
 
-  // Persist sidebar open/closed preference
+  // Persist sidebar preference locally
   useEffect(() => {
     saveSidebarOpen(sidebarOpen);
   }, [sidebarOpen]);
 
-  // Subscribe to Firebase Auth session (persists user login across reloads)
+  // Subscribe to Firebase Auth session (persists login across reloads)
   useEffect(() => {
     const unsub = initAuth((signedInUser, sheetsToken) => {
       setUser(signedInUser);
       setAccessToken(sheetsToken);
-      if (signedInUser) {
-        const reg = getRegisteredProfile(signedInUser.uid);
-        if (reg) {
-          setProfileRegistered(true);
-          setSettings((prev) => ({
-            ...prev,
-            userName: reg.userName,
-            epithet: reg.epithet || prev.epithet,
-          }));
-        } else {
-          setProfileRegistered(false);
-        }
-      } else {
+      if (!signedInUser) {
         setProfileRegistered(false);
+        setCloudProfileLoaded(true);
+      } else {
+        setCloudProfileLoaded(false);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
+
+  // Subscribe to signed-in user's cloud profile, daily study logs, and learned handwriting samples
+  const userUid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !userUid) return;
+
+    const unsubProfile = subscribeUserProfile(
+      userUid,
+      (cloudProfile) => {
+        if (cloudProfile) {
+          setSettings({
+            userName: cloudProfile.userName,
+            epithet: cloudProfile.epithet,
+            themeMode: cloudProfile.themeMode,
+            backgroundTone: cloudProfile.backgroundTone,
+            handedness: cloudProfile.handedness,
+          });
+          setSidebarOpen(cloudProfile.sidebarOpen);
+          saveRegisteredProfile(userUid, cloudProfile.userName, cloudProfile.epithet);
+          setProfileRegistered(true);
+        } else {
+          // Check local cache only as prefill; true returning users on other devices come from Firestore
+          const localReg = getRegisteredProfile(userUid);
+          if (localReg) {
+            setSettings((prev) => ({
+              ...prev,
+              userName: localReg.userName,
+              epithet: localReg.epithet || prev.epithet,
+            }));
+          }
+          setProfileRegistered(false);
+        }
+        setCloudProfileLoaded(true);
+      },
+      () => {
+        // Fallback gently if offline or rules check fails
+        setCloudProfileLoaded(true);
+      }
+    );
+
+    const unsubLogs = subscribeDailyLogs(
+      userUid,
+      (cloudLogs) => {
+        setStudyLogs(cloudLogs);
+        saveStudyLogs(cloudLogs);
+      },
+      () => {
+        // Keep local cache on temporary offline error
+      }
+    );
+
+    // Load cloud handwriting samples once on login (bounded limit 120)
+    fetchCloudLearnedSamples(userUid)
+      .then((cloudSamples) => {
+        if (cloudSamples.length > 0) {
+          setLearnedSamples(cloudSamples);
+          saveLearnedSamples(cloudSamples);
+        }
+      })
+      .catch(() => {
+        // Keep local cache if offline
+      });
+
+    return () => {
+      unsubProfile();
+      unsubLogs();
+    };
+  }, [authReady, userUid]);
+
+  // Subscribe to global shared vocabulary source pointer (all devices worldwide see the same sheet)
+  useEffect(() => {
+    if (!authReady || !userUid) return;
+
+    const unsubGlobal = subscribeGlobalVocabSource(
+      (cfg) => {
+        setGlobalVocabSource(cfg);
+        if (!cfg) return;
+
+        // Fetch fresh global vocab only when updatedAt changed (saves Firestore reads)
+        if (
+          cfg.updatedAtMs > 0 &&
+          cfg.updatedAtMs === lastFetchedVocabVersionRef.current &&
+          entries.length > 0
+        ) {
+          return;
+        }
+
+        fetchGlobalVocabEntries()
+          .then((cloudEntries) => {
+            if (cloudEntries.length > 0) {
+              setEntries(cloudEntries);
+              setSelectedId((cur) =>
+                cloudEntries.some((e) => e.id === cur) ? cur : cloudEntries[0].id
+              );
+              saveVocabCache(cloudEntries, cfg.updatedAtMs);
+              lastFetchedVocabVersionRef.current = cfg.updatedAtMs;
+            }
+          })
+          .catch(() => {
+            // Keep cached entries if offline
+          });
+      },
+      () => {
+        // Keep cached vocab if offline
+      }
+    );
+
+    return () => unsubGlobal();
+  }, [authReady, userUid]);
+
+  const scheduleCloudProfileUpdate = (
+    uid: string,
+    patch: Partial<{
+      userName: string;
+      epithet: string;
+      themeMode: AppSettings['themeMode'];
+      backgroundTone: AppSettings['backgroundTone'];
+      handedness: AppSettings['handedness'];
+      sidebarOpen: boolean;
+    }>
+  ) => {
+    if (profileSyncTimerRef.current !== null) {
+      window.clearTimeout(profileSyncTimerRef.current);
+    }
+    profileSyncTimerRef.current = window.setTimeout(() => {
+      updateCloudUserProfile(uid, patch).catch(() => {
+        // Keep local state if offline
+      });
+    }, 800);
+  };
 
   const selectedEntry =
     entries.find((e) => e.id === selectedId) ?? entries[0] ?? KANJI_CATALOG[0];
@@ -166,16 +337,43 @@ export default function App() {
     setSettings(next);
     if (user && profileRegistered && next.userName.trim()) {
       saveRegisteredProfile(user.uid, next.userName, next.epithet);
+      scheduleCloudProfileUpdate(user.uid, {
+        userName: next.userName,
+        epithet: next.epithet,
+        themeMode: next.themeMode,
+        backgroundTone: next.backgroundTone,
+        handedness: next.handedness,
+      });
+    }
+  };
+
+  const handleToggleSidebar = (open: boolean) => {
+    setSidebarOpen(open);
+    if (user && profileRegistered) {
+      scheduleCloudProfileUpdate(user.uid, { sidebarOpen: open });
     }
   };
 
   const handleRecordStudyEvent = (
     event: 'practice' | 'training_correct' | 'training_wrong' | 'learned'
   ) => {
+    const todayKey = getLocalDateKey();
     setStudyLogs((prev) => {
-      const next = applyStudyEvent(prev, event);
+      const next = applyStudyEvent(prev, event, todayKey);
       saveStudyLogs(next);
       return next;
+    });
+    if (user) {
+      recordDailyStudyEventCloud(user.uid, event, todayKey).catch(() => {
+        // Optimistic local state preserved if offline
+      });
+    }
+  };
+
+  const handleLearnedSampleAdded = (sample: LearnedSample) => {
+    if (!user) return;
+    saveCloudLearnedSample(user.uid, sample).catch(() => {
+      // Local copy kept in handwritingEngine
     });
   };
 
@@ -184,11 +382,20 @@ export default function App() {
     if (next.length > 0 && !next.some((e) => e.id === selectedId)) {
       setSelectedId(next[0].id);
     }
-    try {
-      window.localStorage.setItem(VOCAB_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore quota
-    }
+    saveVocabCache(next);
+  };
+
+  const handlePublishGlobalVocab = async (params: {
+    spreadsheetId: string;
+    title: string;
+    sheetTab: string;
+    entries: KanjiEntry[];
+  }) => {
+    if (!user || !isAdminUser(user)) return;
+    await publishGlobalVocabToCloud({
+      adminUid: user.uid,
+      ...params,
+    });
   };
 
   const handleResetBuiltin = () => {
@@ -196,6 +403,8 @@ export default function App() {
     setSelectedId(KANJI_CATALOG[0].id);
     try {
       window.localStorage.removeItem(VOCAB_STORAGE_KEY);
+      window.localStorage.removeItem(VOCAB_VERSION_KEY);
+      lastFetchedVocabVersionRef.current = 0;
     } catch {
       // ignore
     }
@@ -204,6 +413,11 @@ export default function App() {
   const handleClearLearned = () => {
     clearLearnedSamples();
     setLearnedSamples([]);
+    if (user) {
+      clearCloudLearnedSamples(user.uid).catch(() => {
+        // ignore if offline
+      });
+    }
   };
 
   const handleNavigate = (
@@ -239,17 +453,7 @@ export default function App() {
     try {
       const res = await googleBasicSignIn();
       setUser(res.user);
-      const reg = getRegisteredProfile(res.user.uid);
-      if (reg) {
-        setProfileRegistered(true);
-        setSettings((prev) => ({
-          ...prev,
-          userName: reg.userName,
-          epithet: reg.epithet || prev.epithet,
-        }));
-      } else {
-        setProfileRegistered(false);
-      }
+      setCloudProfileLoaded(false);
     } catch {
       setAuthNotice(
         'ログインが取り消されたか、小窓が遮られました。許可を確認してもう一度お試しください。'
@@ -259,15 +463,21 @@ export default function App() {
     }
   };
 
-  const handleRegisterProfile = (userName: string, epithet: string) => {
+  const handleRegisterProfile = async (userName: string, epithet: string) => {
     if (!user) return;
-    const saved = saveRegisteredProfile(user.uid, userName, epithet);
-    setSettings((prev) => ({
-      ...prev,
-      userName: saved.userName,
-      epithet: saved.epithet,
-    }));
+    const nextSettings: AppSettings = {
+      ...settings,
+      userName,
+      epithet,
+    };
+    saveRegisteredProfile(user.uid, userName, epithet);
+    setSettings(nextSettings);
     setProfileRegistered(true);
+    try {
+      await createCloudUserProfile(user.uid, nextSettings, sidebarOpen);
+    } catch {
+      // Profile remains saved locally if network fails momentarily
+    }
   };
 
   const handleAdminSheetsSignIn = async () => {
@@ -277,15 +487,6 @@ export default function App() {
       const result = await googleSignIn();
       setUser(result.user);
       setAccessToken(result.accessToken);
-      const reg = getRegisteredProfile(result.user.uid);
-      if (reg) {
-        setProfileRegistered(true);
-        setSettings((prev) => ({
-          ...prev,
-          userName: reg.userName,
-          epithet: reg.epithet || prev.epithet,
-        }));
-      }
     } catch (err) {
       setAuthNotice(
         err instanceof Error
@@ -298,10 +499,15 @@ export default function App() {
   };
 
   const handleGoogleSignOut = async () => {
+    if (profileSyncTimerRef.current !== null) {
+      window.clearTimeout(profileSyncTimerRef.current);
+      profileSyncTimerRef.current = null;
+    }
     await googleLogout();
     setUser(null);
     setAccessToken(null);
     setProfileRegistered(false);
+    setCloudProfileLoaded(true);
     setAuthNotice(null);
     setActiveTab('home');
   };
@@ -311,13 +517,13 @@ export default function App() {
     setAccessToken(null);
   };
 
-  // Loading state while Firebase resolves existing session
-  if (!authReady) {
+  // Loading state while Firebase resolves existing session & cloud profile
+  if (!authReady || (user && !cloudProfileLoaded)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-ink)]">
         <div className="text-center space-y-2">
           <div className="font-kyokasho text-4xl font-semibold">写。</div>
-          <p className="text-xs text-[var(--text-muted)]">読み込み中…</p>
+          <p className="text-xs text-[var(--text-muted)]">学習記録を読み込み中…</p>
         </div>
       </div>
     );
@@ -337,13 +543,13 @@ export default function App() {
     );
   }
 
-  // Mandatory username registration gate for signed-in users without a registered profile
+  // Mandatory username registration gate ONLY if user has no cloud profile yet
   if (!profileRegistered) {
     return (
       <OnboardingGate
         mode="register"
         userEmail={user.email}
-        initialUserName={user.displayName ?? ''}
+        initialUserName={settings.userName !== '書生' ? settings.userName : user.displayName ?? ''}
         initialEpithet={settings.epithet || '見習い'}
         isSigningIn={isSigningIn}
         authNotice={authNotice}
@@ -379,7 +585,7 @@ export default function App() {
           {isDesktop ? (
             <button
               type="button"
-              onClick={() => setSidebarOpen(false)}
+              onClick={() => handleToggleSidebar(false)}
               aria-label="サイドバーを閉じる"
               title="サイドバーを閉じる"
               className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
@@ -403,7 +609,7 @@ export default function App() {
           <div className="text-[11px] text-[var(--text-muted)] truncate">
             {settings.epithet || '学習者'}
           </div>
-          <div className="mt-0.5 font-kyokasho text-sm font-semibold text-[var(--text-ink)] truncate">
+          <div className="mt-0.5 font-sans text-sm font-semibold text-[var(--text-ink)] truncate">
             {settings.userName || '書生'}
           </div>
           <div className="mt-0.5 text-[10px] text-[var(--text-muted)] truncate">
@@ -542,7 +748,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Desktop Collapsible Sidebar + Main Layout (Flips cleanly for Left/Right handedness) */}
+      {/* Desktop Collapsible Sidebar + Main Layout */}
       <div
         className={`flex min-h-screen w-full ${
           isLeftHanded ? 'lg:flex-row-reverse' : 'lg:flex-row'
@@ -557,7 +763,6 @@ export default function App() {
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Desktop reopen bar shown only when sidebar is collapsed */}
           {!sidebarOpen && (
             <div
               className={`hidden lg:flex sticky top-0 z-20 h-12 items-center border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-6 backdrop-blur-xs ${
@@ -566,7 +771,7 @@ export default function App() {
             >
               <button
                 type="button"
-                onClick={() => setSidebarOpen(true)}
+                onClick={() => handleToggleSidebar(true)}
                 aria-label="サイドバーを開く"
                 className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
               >
@@ -599,6 +804,7 @@ export default function App() {
                 onSelectEntry={(e) => setSelectedId(e.id)}
                 learnedSamples={learnedSamples}
                 onLearnedSamplesChange={setLearnedSamples}
+                onLearnedSampleAdded={handleLearnedSampleAdded}
                 handedness={settings.handedness}
                 darkMode={isDark}
                 onRecordStudyEvent={handleRecordStudyEvent}
@@ -646,6 +852,8 @@ export default function App() {
                 accessToken={accessToken}
                 isSigningIn={isSigningIn}
                 authNotice={authNotice}
+                globalVocabSource={globalVocabSource}
+                onPublishGlobalVocab={handlePublishGlobalVocab}
                 onSignIn={handleAdminSheetsSignIn}
                 onSignOut={handleGoogleSignOut}
                 onTokenExpired={handleTokenExpired}

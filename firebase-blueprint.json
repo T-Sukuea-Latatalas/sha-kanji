@@ -1,0 +1,330 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cross-device learner profile and UI preferences owned by a single authenticated user (no email PII stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "epithet": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "backgroundTone": {
+          "type": "string",
+          "enum": ["paper", "kinari", "usuaoi", "wakakusa", "sakura"]
+        },
+        "handedness": {
+          "type": "string",
+          "enum": ["right", "left"]
+        },
+        "sidebarOpen": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "userName",
+        "epithet",
+        "themeMode",
+        "backgroundTone",
+        "handedness",
+        "sidebarOpen",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyStudyLog": {
+      "title": "DailyStudyLog",
+      "description": "Daily study counts for a single authenticated user keyed by local YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "practiceCount": {
+          "type": "integer"
+        },
+        "trainingAnswered": {
+          "type": "integer"
+        },
+        "trainingCorrect": {
+          "type": "integer"
+        },
+        "learnedCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "practiceCount",
+        "trainingAnswered",
+        "trainingCorrect",
+        "learnedCount",
+        "updatedAt"
+      ]
+    },
+    "LearnedSample": {
+      "title": "LearnedSample",
+      "description": "Self-learning handwriting feature vector owned by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kanji": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "grid": {
+          "type": "array",
+          "description": "Normalized 16x16 density vector (exactly 256 numbers)."
+        },
+        "strokeCount": {
+          "type": "integer"
+        },
+        "aspectRatio": {
+          "type": "number"
+        },
+        "centroidX": {
+          "type": "number"
+        },
+        "centroidY": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "kanji",
+        "grid",
+        "strokeCount",
+        "aspectRatio",
+        "centroidX",
+        "centroidY",
+        "createdAt"
+      ]
+    },
+    "GlobalVocabSource": {
+      "title": "GlobalVocabSource",
+      "description": "Single global pointer to the shared Google Spreadsheet managed exclusively by the admin.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sheetTab": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "entryCount": {
+          "type": "integer"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "spreadsheetId",
+        "title",
+        "sheetTab",
+        "entryCount",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "GlobalVocabEntry": {
+      "title": "GlobalVocabEntry",
+      "description": "Single published vocabulary entry shared with all authenticated learners worldwide.",
+      "type": "object",
+      "properties": {
+        "orderIndex": {
+          "type": "integer"
+        },
+        "chapter": {
+          "type": "integer"
+        },
+        "chapterTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "kanji": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "word": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "reading": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "katakana": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "meaning": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "example": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "radical": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "radicalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "radicalStrokes": {
+          "type": "integer"
+        },
+        "strokes": {
+          "type": "integer"
+        },
+        "fourCorner": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10
+        },
+        "onYomi": {
+          "type": "array",
+          "description": "Bounded list of up to 10 on-yomi strings."
+        },
+        "kunYomi": {
+          "type": "array",
+          "description": "Bounded list of up to 10 kun-yomi strings."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "source": {
+          "type": "string",
+          "enum": ["builtin", "sheet", "custom"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderIndex",
+        "chapter",
+        "chapterTitle",
+        "kanji",
+        "word",
+        "reading",
+        "katakana",
+        "meaning",
+        "example",
+        "radical",
+        "radicalName",
+        "radicalStrokes",
+        "strokes",
+        "fourCorner",
+        "onYomi",
+        "kunYomi",
+        "note",
+        "source",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-private profile and UI preferences synced across devices."
+    },
+    "/users/{userId}/dailyLogs/{dateKey}": {
+      "schema": { "$ref": "DailyStudyLog" },
+      "description": "Owner-private daily study log records keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/learnedSamples/{sampleId}": {
+      "schema": { "$ref": "LearnedSample" },
+      "description": "Owner-private handwriting self-learning samples synced across devices."
+    },
+    "/globalConfig/vocabSource": {
+      "schema": { "$ref": "GlobalVocabSource" },
+      "description": "Global shared spreadsheet pointer readable by signed-in verified users and writable only by admin."
+    },
+    "/globalVocab/{entryId}": {
+      "schema": { "$ref": "GlobalVocabEntry" },
+      "description": "Global shared vocabulary entries readable by signed-in verified users and writable only by admin."
+    }
+  }
+}

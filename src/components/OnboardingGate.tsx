@@ -82,7 +82,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
             </div>
 
             <p className="text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
-              表計算連携の許可は管理者のみに求めます。学習記録はこの端末に保存されます。
+              表計算連携の許可は管理者のみに求めます。学習記録や設定はアカウントに紐づいて別端末とも共有されます。
             </p>
           </div>
         ) : (

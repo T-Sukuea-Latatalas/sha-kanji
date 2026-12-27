@@ -43,7 +43,7 @@ export const IndexView: React.FC<IndexViewProps> = ({ entries, onPickEntry }) =>
         case 'fourCorner':
           return `号碼 ${entry.fourCorner.slice(0, 2)}xx`;
         case 'unicode':
-          return `符号 ${getUnicodeHex(entry.kanji).slice(0, 4)}xx`;
+          return `符号 ${getUnicodeHex(entry.word).slice(0, 4)}xx`;
       }
     };
 
@@ -61,9 +61,9 @@ export const IndexView: React.FC<IndexViewProps> = ({ entries, onPickEntry }) =>
     <div className="space-y-6">
       <section className="flex flex-col justify-between gap-4 border-b border-[var(--border-hairline)] pb-5 md:flex-row md:items-end">
         <div>
-          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">索引</h1>
+          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">語彙の索引</h1>
           <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            章・部首・総画・五十音・四角号碼・Unicode の六種で並べ替えできます。文字を押すと学び場が開きます。
+            収録された語彙を、章・部首・総画・五十音・四角号碼・Unicode の六種で並べ替えできます。語彙を押すと学び場が開きます。
           </p>
         </div>
 
@@ -131,31 +131,29 @@ export const IndexView: React.FC<IndexViewProps> = ({ entries, onPickEntry }) =>
                   key={entry.id}
                   type="button"
                   onClick={() => onPickEntry(entry)}
-                  className="flex items-center gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-left transition-colors hover:border-[var(--accent-ai)]/50"
+                  className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-left transition-colors hover:border-[var(--accent-ai)]/50"
                 >
-                  <span className="font-kyokasho text-4xl font-semibold leading-none text-[var(--text-ink)] w-12 text-center shrink-0">
-                    {entry.kanji}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-kyokasho text-base font-semibold text-[var(--text-ink)] truncate">
-                        {entry.word}
-                      </span>
-                      <span className="text-xs text-[var(--text-muted)] truncate">
-                        {entry.reading}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-                      <span>部首 {entry.radical}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{entry.strokes}画</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{entry.fourCorner}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        {getUnicodeHex(entry.kanji)}
-                      </span>
-                    </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-kyokasho text-2xl font-semibold leading-snug text-[var(--text-ink)] tracking-wide">
+                      {entry.word}
+                    </span>
+                    <span className="text-xs text-[var(--text-muted)] shrink-0">
+                      {entry.reading}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-[var(--text-muted)] line-clamp-2">
+                    {entry.meaning}
+                  </p>
+                  <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
+                    <span>部首 {entry.radical}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{entry.strokes}画</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{entry.fourCorner}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      {getUnicodeHex(entry.word)}
+                    </span>
                   </div>
                 </button>
               ))}

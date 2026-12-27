@@ -63,8 +63,8 @@ test('sortKanjiEntries supports all 6 sort orders and directions', () => {
 
   const byUnicode = sortKanjiEntries(KANJI_CATALOG, 'unicode', 'asc');
   assert.ok(
-    (byUnicode[0].kanji.codePointAt(0) ?? 0) <=
-      (byUnicode[byUnicode.length - 1].kanji.codePointAt(0) ?? 0)
+    (byUnicode[0].word.codePointAt(0) ?? 0) <=
+      (byUnicode[byUnicode.length - 1].word.codePointAt(0) ?? 0)
   );
 
   const byRadical = sortKanjiEntries(KANJI_CATALOG, 'radical', 'asc');
@@ -97,7 +97,7 @@ test('training question builders and judges cover all 4 modes', () => {
   const writeQs = buildTrainingQuestions(KANJI_CATALOG, 'writing', null, 5);
   assert.equal(writeQs.length, 5);
   assert.equal(judgeWritingAnswer('写実', KANJI_CATALOG[0]), true);
-  assert.equal(judgeWritingAnswer('写', KANJI_CATALOG[0]), true);
+  assert.equal(judgeWritingAnswer('写', KANJI_CATALOG[0]), false);
   assert.equal(judgeWritingAnswer('永', KANJI_CATALOG[0]), false);
 
   const homoQs = buildTrainingQuestions(KANJI_CATALOG, 'homophone', null, 5);

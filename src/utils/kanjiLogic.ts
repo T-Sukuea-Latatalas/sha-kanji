@@ -130,8 +130,8 @@ export function sortKanjiEntries(
       }
 
       case 'unicode': {
-        const ua = a.kanji.codePointAt(0) ?? 0;
-        const ub = b.kanji.codePointAt(0) ?? 0;
+        const ua = a.word.codePointAt(0) ?? 0;
+        const ub = b.word.codePointAt(0) ?? 0;
         cmp = ua - ub;
         return cmp * factor;
       }
@@ -210,12 +210,12 @@ export function judgeReadingAnswer(input: string, correctReading: string): boole
 }
 
 /**
- * 書きの正誤判定（対象熟語または対象漢字）
+ * 書きの正誤判定（語彙完全一致）
  */
 export function judgeWritingAnswer(input: string, entry: KanjiEntry): boolean {
   const cleaned = input.trim().replace(/[\s\u3000]/g, '');
   if (!cleaned) return false;
-  return cleaned === entry.word || cleaned === entry.kanji;
+  return cleaned === entry.word;
 }
 
 /**
@@ -299,7 +299,7 @@ export function buildTrainingQuestions(
         prompt: entry.example,
         answer: entry.word,
         highlightToken: entry.katakana || hiraganaToKatakana(entry.reading),
-        explanation: `正しくは「${entry.word}」（${entry.reading}）と書きます。対象漢字「${entry.kanji}」は部首「${entry.radical}」・${entry.strokes}画・四角号碼 ${entry.fourCorner} です。`,
+        explanation: `正しくは「${entry.word}」（${entry.reading}）と書きます。部首「${entry.radical}」・${entry.strokes}画・四角号碼 ${entry.fourCorner} です。`,
       };
     }
 
