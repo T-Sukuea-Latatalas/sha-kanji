@@ -3,7 +3,6 @@ export type NavTab =
   | 'practice'
   | 'index'
   | 'training'
-  | 'search'
   | 'settings'
   | 'vocab';
 
@@ -124,6 +123,7 @@ export interface LearnedSample {
 export interface RecognitionCandidate {
   kanji: string;
   score: number;
+  similarityPercent?: number;
   sources: Array<'ocr' | 'learned' | 'template'>;
   learnedCount?: number;
 }

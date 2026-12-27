@@ -17,9 +17,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange }
     <div className="space-y-8">
       <section className="border-b border-[var(--border-hairline)] pb-5">
         <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">設定</h1>
-        <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-          ユーザー名・二つ名・背景色・明暗の切り替え・利き手に合わせた画面配置を調整できます。
-        </p>
       </section>
 
       <div className="max-w-3xl space-y-6">
@@ -164,9 +161,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onChange }
             <h2 className="text-base font-semibold text-[var(--text-ink)]">
               利き手（画面配置の切り替え）
             </h2>
-            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              書き練習の升目とサイドバーの位置を切り替えます。手で例文や操作ボタンが隠れにくい配置を選べます。
-            </p>
             <div className="grid grid-cols-2 gap-3">
               {([
                 ['right', '右利き配置', 'サイドバーは左、学び場の升目は右'],

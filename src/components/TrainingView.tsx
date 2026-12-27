@@ -1,21 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, RotateCcw, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, Loader2, RotateCcw, XCircle } from 'lucide-react';
 import {
   HomophoneOption,
   KanjiEntry,
   LearnedSample,
+  RecognitionCandidate,
   TrainingMode,
   TrainingQuestion,
 } from '../types/kanji';
 import {
   buildTrainingQuestions,
   judgeReadingAnswer,
-  judgeWordHandwritingCandidates,
   judgeWritingAnswer,
   replaceWordWithKatakana,
+  resolveSelectedCandidate,
   splitWordChars,
 } from '../utils/kanjiLogic';
-import { KanjiCanvas, KanjiCanvasHandle } from './KanjiCanvas';
+import { KanjiCanvas, KanjiCanvasHandle, KanjiSquareSize } from './KanjiCanvas';
 import { recognizeHandwriting } from '../utils/handwritingEngine';
 
 interface TrainingViewProps {
@@ -60,7 +61,13 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
   const [isRecognizing, setIsRecognizing] = useState(false);
   const [recognizeNotice, setRecognizeNotice] = useState<string | null>(null);
   const [predictedWordText, setPredictedWordText] = useState<string | null>(null);
+  const [activeCellIdx, setActiveCellIdx] = useState(0);
+  const [cellCandidates, setCellCandidates] = useState<Record<number, RecognitionCandidate[]>>({});
+  const [selectedChars, setSelectedChars] = useState<Record<number, string>>({});
+  const [recognizingCells, setRecognizingCells] = useState<Record<number, boolean>>({});
   const canvasRefs = useRef<Array<KanjiCanvasHandle | null>>([]);
+  const ocrTimersRef = useRef<Record<number, number>>({});
+  const ocrSeqRef = useRef<Record<number, number>>({});
 
   useEffect(() => {
     if (initialMode && !started) {
@@ -91,9 +98,131 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
   );
   const isFinished = started && currentIndex >= sessionQuestions.length;
 
+  const cancelAllOcrTimers = useCallback(() => {
+    Object.values(ocrTimersRef.current).forEach((timerId) => {
+      window.clearTimeout(timerId);
+    });
+    ocrTimersRef.current = {};
+  }, []);
+
+  useEffect(() => {
+    return () => cancelAllOcrTimers();
+  }, [cancelAllOcrTimers]);
+
   const clearAllCanvases = () => {
+    cancelAllOcrTimers();
+    ocrSeqRef.current = {};
     canvasRefs.current.forEach((r) => r?.clear());
+    setCellCandidates({});
+    setSelectedChars({});
+    setRecognizingCells({});
+    setActiveCellIdx(0);
   };
+
+  const handleCellStrokeChange = useCallback(
+    (idx: number, strokeCount: number) => {
+      if (ocrTimersRef.current[idx] !== undefined) {
+        window.clearTimeout(ocrTimersRef.current[idx]);
+        delete ocrTimersRef.current[idx];
+      }
+
+      const nextSeq = (ocrSeqRef.current[idx] ?? 0) + 1;
+      ocrSeqRef.current[idx] = nextSeq;
+
+      // Reset manual override on new stroke so highest-% candidate is auto-selected
+      setSelectedChars((prev) => {
+        if (!(idx in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[idx];
+        return copy;
+      });
+
+      if (strokeCount <= 0) {
+        setCellCandidates((prev) => {
+          if (!(idx in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[idx];
+          return copy;
+        });
+        setRecognizingCells((prev) => {
+          if (!prev[idx]) return prev;
+          const copy = { ...prev };
+          delete copy[idx];
+          return copy;
+        });
+        return;
+      }
+
+      const canvas = canvasRefs.current[idx]?.getCanvas();
+      if (!canvas) return;
+
+      // Phase 1: Instant template + learned matching
+      void recognizeHandwriting({
+        canvas,
+        strokeCount,
+        knownKanjiList,
+        learnedSamples,
+        useTesseract: false,
+      }).then((fastRes) => {
+        if (ocrSeqRef.current[idx] !== nextSeq) return;
+        setCellCandidates((prev) => ({
+          ...prev,
+          [idx]: fastRes.candidates,
+        }));
+      });
+
+      // Phase 2: Debounced Tesseract.js OCR refinement
+      setRecognizingCells((prev) => ({ ...prev, [idx]: true }));
+      ocrTimersRef.current[idx] = window.setTimeout(() => {
+        delete ocrTimersRef.current[idx];
+        const liveHandle = canvasRefs.current[idx];
+        const liveCanvas = liveHandle?.getCanvas();
+        const liveStrokes = liveHandle?.getStrokeCount() ?? 0;
+        if (!liveCanvas || liveStrokes <= 0) {
+          setRecognizingCells((prev) => {
+            const copy = { ...prev };
+            delete copy[idx];
+            return copy;
+          });
+          return;
+        }
+        void recognizeHandwriting({
+          canvas: liveCanvas,
+          strokeCount: liveStrokes,
+          knownKanjiList,
+          learnedSamples,
+          useTesseract: true,
+        })
+          .then((res) => {
+            if (ocrSeqRef.current[idx] !== nextSeq) return;
+            setCellCandidates((prev) => ({
+              ...prev,
+              [idx]: res.candidates,
+            }));
+          })
+          .finally(() => {
+            if (ocrSeqRef.current[idx] !== nextSeq) return;
+            setRecognizingCells((prev) => {
+              const copy = { ...prev };
+              delete copy[idx];
+              return copy;
+            });
+          });
+      }, 650);
+    },
+    [knownKanjiList, learnedSamples]
+  );
+
+  const composedWritingWord = useMemo(
+    () =>
+      currentWordChars
+        .map((_, idx) => {
+          const picked = resolveSelectedCandidate(cellCandidates[idx] ?? [], selectedChars[idx]);
+          return picked?.kanji ?? '';
+        })
+        .join(''),
+    [currentWordChars, cellCandidates, selectedChars]
+  );
 
   const startSession = (customQuestions?: TrainingQuestion[]) => {
     const qs =
@@ -114,6 +243,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
   };
 
   const resetToSetup = () => {
+    clearAllCanvases();
     setStarted(false);
     setSessionQuestions([]);
     setCurrentIndex(0);
@@ -158,32 +288,40 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     setRecognizeNotice(null);
     setIsRecognizing(true);
     try {
-      const perCharCandidates: string[][] = [];
+      const nextCandidatesMap: Record<number, RecognitionCandidate[]> = { ...cellCandidates };
+      const chosenChars: string[] = [];
+
       for (let idx = 0; idx < currentWordChars.length; idx++) {
         const handle = canvasRefs.current[idx];
         const canvas = handle?.getCanvas();
         const strokes = handle?.getStrokeCount() ?? 0;
         if (!canvas || strokes === 0) {
-          perCharCandidates.push([]);
+          chosenChars.push('？');
           continue;
         }
-        const res = await recognizeHandwriting({
-          canvas,
-          strokeCount: strokes,
-          knownKanjiList,
-          learnedSamples,
-          useTesseract: true,
-        });
-        perCharCandidates.push(res.candidates.map((c) => c.kanji));
+
+        let cands = nextCandidatesMap[idx] ?? [];
+        if (cands.length === 0) {
+          const res = await recognizeHandwriting({
+            canvas,
+            strokeCount: strokes,
+            knownKanjiList,
+            learnedSamples,
+            useTesseract: true,
+          });
+          cands = res.candidates;
+          nextCandidatesMap[idx] = cands;
+        }
+
+        const chosen = resolveSelectedCandidate(cands, selectedChars[idx]);
+        chosenChars.push(chosen?.kanji ?? '？');
       }
 
-      const verdict = judgeWordHandwritingCandidates(
-        currentQuestion.entry.word,
-        perCharCandidates
-      );
-      setPredictedWordText(verdict.predictedWord);
-      setTextAnswer(verdict.predictedWord);
-      recordOutcome(verdict.allMatched);
+      setCellCandidates(nextCandidatesMap);
+      const predictedWord = chosenChars.join('');
+      setPredictedWordText(predictedWord);
+      setTextAnswer(predictedWord);
+      recordOutcome(predictedWord === currentQuestion.entry.word);
     } finally {
       setIsRecognizing(false);
     }
@@ -287,9 +425,6 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
       <section className="flex flex-col justify-between gap-4 border-b border-[var(--border-hairline)] pb-5 md:flex-row md:items-end">
         <div>
           <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">特訓</h1>
-          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            読み・書き・同音異義・誤字訂正の四種で、覚えた語彙を確かに定着させます。
-          </p>
         </div>
 
         {started && (
@@ -377,10 +512,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-hairline)] pt-5">
-            <span className="text-xs text-[var(--text-muted)]">
-              選択中：{activeModeInfo.label}（{activeModeInfo.desc}）
-            </span>
+          <div className="flex flex-wrap items-center justify-end gap-4 border-t border-[var(--border-hairline)] pt-5">
             <button
               type="button"
               onClick={() => startSession()}
@@ -401,11 +533,11 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
           <p className="mt-3 font-mono text-4xl font-semibold tabular-nums text-[var(--accent-ai)]">
             {correctCount} / {sessionQuestions.length}
           </p>
-          <p className="mt-2 text-sm text-[var(--text-muted)]">
-            {wrongList.length === 0
-              ? '全問正解です。確かな力が身についています。'
-              : `もう一度確かめたい問題が ${wrongList.length} 問あります。`}
-          </p>
+          {wrongList.length > 0 && (
+            <p className="mt-2 text-sm text-[var(--text-muted)]">
+              間違い {wrongList.length} 問
+            </p>
+          )}
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             {wrongList.length > 0 && (
@@ -529,28 +661,161 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                 </form>
               ) : (
                 <div className="space-y-4">
-                  <div
-                    className={`mx-auto grid gap-4 ${
+                  {(() => {
+                    const trainingSquareSize: KanjiSquareSize =
                       currentWordChars.length === 1
-                        ? 'max-w-[260px] grid-cols-1'
+                        ? 'xl'
                         : currentWordChars.length === 2
-                          ? 'max-w-[520px] grid-cols-2'
-                          : 'max-w-[740px] grid-cols-2 sm:grid-cols-3'
-                    }`}
-                  >
-                    {currentWordChars.map((_, idx) => (
-                      <KanjiCanvas
-                        key={`${currentQuestion.id}-cell-${idx}`}
-                        ref={(el) => {
-                          canvasRefs.current[idx] = el;
-                        }}
-                        wordCell
-                        cellLabel={`${idx + 1}文字目`}
-                        darkMode={darkMode}
-                        sizeLabel={`解答の ${idx + 1} 文字目を書く升目`}
-                      />
-                    ))}
-                  </div>
+                          ? 'lg'
+                          : currentWordChars.length <= 4
+                            ? 'md'
+                            : 'sm';
+                    const candGridClass =
+                      trainingSquareSize === 'sm' ? 'grid-cols-5 sm:grid-cols-6' : 'grid-cols-3';
+
+                    return (
+                      <div
+                        className={`grid gap-3 ${
+                          currentWordChars.length === 1
+                            ? 'mx-auto max-w-2xl grid-cols-1'
+                            : 'grid-cols-1 lg:grid-cols-2'
+                        }`}
+                      >
+                        {currentWordChars.map((_, idx) => {
+                          const cands = cellCandidates[idx] ?? [];
+                          const selectedCand = resolveSelectedCandidate(cands, selectedChars[idx]);
+                          const isBusy = Boolean(recognizingCells[idx]);
+                          const simPct = selectedCand?.similarityPercent ?? 0;
+
+                          const sideContent = selectedCand ? (
+                            <div
+                              data-testid={`training-cell-result-${idx}`}
+                              className="space-y-1.5"
+                            >
+                              <div className="flex items-baseline gap-2 min-w-0">
+                                <span
+                                  className={`font-kyokasho font-semibold leading-none text-[var(--text-ink)] ${
+                                    trainingSquareSize === 'sm' ? 'text-3xl' : 'text-4xl'
+                                  }`}
+                                >
+                                  {selectedCand.kanji}
+                                </span>
+                                <span className="inline-flex items-center gap-1 font-mono text-sm font-semibold tabular-nums text-[var(--text-ink)]">
+                                  {simPct}%
+                                  {isBusy && (
+                                    <Loader2
+                                      className="h-3 w-3 animate-spin text-[var(--text-muted)]"
+                                      aria-label="読み取り中"
+                                    />
+                                  )}
+                                </span>
+                              </div>
+
+                              <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent-ai)] transition-all"
+                                  style={{ width: `${simPct}%` }}
+                                />
+                              </div>
+
+                              {cands.length > 0 && (
+                                <div
+                                  data-testid={`training-cell-candidates-${idx}`}
+                                  className={`grid gap-1 pt-0.5 ${candGridClass}`}
+                                >
+                                  {cands.slice(0, 6).map((cand) => {
+                                    const isSelected = cand.kanji === selectedCand.kanji;
+                                    return (
+                                      <button
+                                        key={cand.kanji}
+                                        type="button"
+                                        disabled={answered}
+                                        aria-pressed={isSelected}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setActiveCellIdx(idx);
+                                          setSelectedChars((prev) => ({
+                                            ...prev,
+                                            [idx]: cand.kanji,
+                                          }));
+                                        }}
+                                        className={`flex flex-col items-center justify-center rounded-md border px-0.5 transition-colors disabled:opacity-60 ${
+                                          trainingSquareSize === 'sm' ? 'py-0.5' : 'py-1.5'
+                                        } ${
+                                          isSelected
+                                            ? 'border-[var(--accent-ai)] bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`font-kyokasho leading-tight ${
+                                            trainingSquareSize === 'sm' ? 'text-base' : 'text-xl'
+                                          }`}
+                                        >
+                                          {cand.kanji}
+                                        </span>
+                                        <span
+                                          className={`font-mono leading-none tabular-nums opacity-80 ${
+                                            trainingSquareSize === 'sm'
+                                              ? 'text-[9px]'
+                                              : 'text-[10px] mt-0.5'
+                                          }`}
+                                        >
+                                          {cand.similarityPercent ?? 0}%
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ) : isBusy ? (
+                            <div className="pt-2 text-[var(--text-muted)]">
+                              <Loader2 className="h-4 w-4 animate-spin" aria-label="読み取り中" />
+                            </div>
+                          ) : null;
+
+                          return (
+                            <KanjiCanvas
+                              key={`${currentQuestion.id}-cell-${idx}`}
+                              ref={(el) => {
+                                canvasRefs.current[idx] = el;
+                              }}
+                              verticalRow
+                              squareSize={trainingSquareSize}
+                              sideContent={sideContent}
+                              active={idx === activeCellIdx}
+                              cellLabel={`${idx + 1}文字目`}
+                              darkMode={darkMode}
+                              sizeLabel={`解答の ${idx + 1} 文字目を書く升目`}
+                              onInteract={() => setActiveCellIdx(idx)}
+                              onStrokeChange={(count) => handleCellStrokeChange(idx, count)}
+                            />
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {composedWritingWord && !answered && (
+                    <div
+                      data-testid="training-composed-word"
+                      className="text-center text-sm text-[var(--text-muted)]"
+                    >
+                      入力：
+                      <span className="ml-1 font-kyokasho text-xl font-semibold text-[var(--text-ink)] tracking-widest">
+                        {currentWordChars
+                          .map((_, idx) => {
+                            const picked = resolveSelectedCandidate(
+                              cellCandidates[idx] ?? [],
+                              selectedChars[idx]
+                            );
+                            return picked?.kanji ?? '＿';
+                          })
+                          .join('')}
+                      </span>
+                    </div>
+                  )}
 
                   {recognizeNotice && (
                     <p className="text-center text-xs text-[var(--accent-shu)]">{recognizeNotice}</p>

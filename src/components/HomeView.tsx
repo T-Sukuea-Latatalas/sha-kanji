@@ -85,13 +85,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
     {
       title: '書いて検索',
-      desc: '升目に漢字を書いて読みや四角号碼を調べる',
+      desc: '索引の升目に文字を書いて読みや四角号碼を調べる',
       icon: <Search className="h-4 w-4 text-[var(--accent-ai)]" />,
-      onClick: () => onNavigate('search', { openDrawSearch: true }),
+      onClick: () => onNavigate('index', { openDrawSearch: true }),
     },
     {
       title: '索引を見る',
-      desc: `全 ${entries.length} 語を章・部首・総画・四角号碼順に一覧`,
+      desc: `全 ${entries.length} 語を検索・並び替えして一覧`,
       icon: <ListOrdered className="h-4 w-4 text-[var(--accent-ai)]" />,
       onClick: () => onNavigate('index'),
     },
@@ -117,9 +117,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             <span className="font-sans">{settings.userName}</span> さん、今日も一文字ずつ。
           </h1>
-          <p className="mt-2 text-sm text-[var(--text-muted)]">
-            漢字を、感じろ。— 今日の歩みと一週間の積み重ねを確認できます。
-          </p>
         </div>
 
         <button
@@ -240,12 +237,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               );
             })}
           </div>
-
-          <p className="mt-3 text-xs text-[var(--text-muted)]">
-            {weekTotalActions === 0
-              ? '学び場や特訓を始めると、日々の記録がここに積み上がっていきます。'
-              : '棒グラフは、書き練習・特訓回答・手書き学習記録の合計回数です。'}
-          </p>
         </div>
 
         {/* デイリークエスト */}

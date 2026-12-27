@@ -10,6 +10,8 @@ export interface KanjiCanvasHandle {
   hasInk: () => boolean;
 }
 
+export type KanjiSquareSize = 'sm' | 'md' | 'lg' | 'xl';
+
 interface KanjiCanvasProps {
   watermarkChar?: string;
   watermarkOpacity?: number; // 0 to 0.5
@@ -18,6 +20,9 @@ interface KanjiCanvasProps {
   sizeLabel?: string;
   compact?: boolean;
   wordCell?: boolean;
+  verticalRow?: boolean;
+  squareSize?: KanjiSquareSize;
+  sideContent?: React.ReactNode;
   active?: boolean;
   cellLabel?: string;
   darkMode?: boolean;
@@ -28,6 +33,25 @@ interface KanjiCanvasProps {
 
 const INTERNAL_RES = 512;
 
+const VERTICAL_SQUARE_CLASSES: Record<KanjiSquareSize, { box: string; watermark: string }> = {
+  sm: {
+    box: 'h-[128px] w-[128px] sm:h-[136px] sm:w-[136px]',
+    watermark: 'text-[98px] sm:text-[106px]',
+  },
+  md: {
+    box: 'h-[144px] w-[144px] sm:h-[168px] sm:w-[168px]',
+    watermark: 'text-[112px] sm:text-[132px]',
+  },
+  lg: {
+    box: 'h-[156px] w-[156px] sm:h-[204px] sm:w-[204px] xl:h-[224px] xl:w-[224px]',
+    watermark: 'text-[122px] sm:text-[160px] xl:text-[176px]',
+  },
+  xl: {
+    box: 'h-[200px] w-[200px] sm:h-[268px] sm:w-[268px] xl:h-[304px] xl:w-[304px]',
+    watermark: 'text-[156px] sm:text-[212px] xl:text-[240px]',
+  },
+};
+
 export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   watermarkChar = '',
   watermarkOpacity = 0.18,
@@ -36,6 +60,9 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   sizeLabel = '手書き練習の升目',
   compact = false,
   wordCell = false,
+  verticalRow = false,
+  squareSize = 'sm',
+  sideContent,
   active = false,
   cellLabel,
   darkMode = false,
@@ -54,7 +81,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   const redrawAll = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
     ctx.clearRect(0, 0, INTERNAL_RES, INTERNAL_RES);
@@ -164,15 +191,152 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   const finalizeStroke = () => {
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
+    let nextCount: number | null = null;
     if (activeStrokeRef.current && activeStrokeRef.current.length > 0) {
       strokesRef.current = [...strokesRef.current, activeStrokeRef.current];
-      const next = strokesRef.current.length;
-      setStrokeCount(next);
-      onStrokeChange?.(next);
+      nextCount = strokesRef.current.length;
+      setStrokeCount(nextCount);
     }
     activeStrokeRef.current = null;
     redrawAll();
+    if (nextCount !== null) {
+      onStrokeChange?.(nextCount);
+    }
   };
+
+  if (verticalRow) {
+    return (
+      <div
+        onClick={() => onInteract?.()}
+        data-active={active ? 'true' : 'false'}
+        className={`flex cursor-pointer items-stretch gap-3 rounded-lg border p-2 transition-colors ${
+          active
+            ? 'border-[var(--accent-ai)]/60 bg-[var(--accent-ai-soft)]/40'
+            : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 hover:border-[var(--border-strong)]'
+        }`}
+      >
+        {/* Fixed-size writing square (scales larger when fewer characters leave room) */}
+        <div
+          className={`relative shrink-0 select-none overflow-hidden rounded-lg border-2 bg-[var(--grid-paper)] shadow-xs transition-colors ${
+            VERTICAL_SQUARE_CLASSES[squareSize].box
+          } ${
+            active
+              ? 'border-[var(--accent-ai)] ring-2 ring-[var(--accent-ai)]/20'
+              : 'border-[var(--grid-border)]'
+          }`}
+        >
+          <svg
+            viewBox="0 0 100 100"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            aria-hidden="true"
+          >
+            <line
+              x1="50"
+              y1="0"
+              x2="50"
+              y2="100"
+              stroke={darkMode ? '#4B5563' : '#94A3B8'}
+              strokeWidth="0.55"
+              strokeDasharray="2.5 2"
+            />
+            <line
+              x1="0"
+              y1="50"
+              x2="100"
+              y2="50"
+              stroke={darkMode ? '#4B5563' : '#94A3B8'}
+              strokeWidth="0.55"
+              strokeDasharray="2.5 2"
+            />
+            {showDiagonals && (
+              <>
+                <line
+                  x1="0"
+                  y1="0"
+                  x2="100"
+                  y2="100"
+                  stroke={darkMode ? '#374151' : '#CBD5E1'}
+                  strokeWidth="0.4"
+                  strokeDasharray="2 2.5"
+                />
+                <line
+                  x1="100"
+                  y1="0"
+                  x2="0"
+                  y2="100"
+                  stroke={darkMode ? '#374151' : '#CBD5E1'}
+                  strokeWidth="0.4"
+                  strokeDasharray="2 2.5"
+                />
+              </>
+            )}
+          </svg>
+
+          {watermarkChar && watermarkOpacity > 0 && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 flex items-center justify-center font-kyokasho leading-none text-[var(--accent-ai)] ${VERTICAL_SQUARE_CLASSES[squareSize].watermark}`}
+              style={{ opacity: watermarkOpacity }}
+            >
+              {watermarkChar}
+            </div>
+          )}
+
+          <canvas
+            ref={canvasRef}
+            width={INTERNAL_RES}
+            height={INTERNAL_RES}
+            data-testid="practice-word-canvas"
+            aria-label={sizeLabel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finalizeStroke}
+            onPointerCancel={finalizeStroke}
+            onPointerLeave={finalizeStroke}
+            className="relative z-10 h-full w-full cursor-crosshair touch-none"
+          />
+        </div>
+
+        {/* Side status + compact controls */}
+        <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+          <div className="space-y-1.5">
+            {cellLabel && (
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                <span className={active ? 'font-semibold text-[var(--accent-ai)]' : 'font-medium'}>
+                  {cellLabel}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums">{strokeCount} 画</span>
+              </div>
+            )}
+            {sideContent}
+          </div>
+
+          <div className="flex items-center gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={strokeCount === 0}
+              aria-label="一手戻す"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <Undo2 className="h-3 w-3" />
+              戻す
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              disabled={strokeCount === 0}
+              aria-label="すべて消す"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <Eraser className="h-3 w-3" />
+              消す
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-2">
@@ -191,7 +355,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
             ? 'border-[var(--accent-ai)] ring-2 ring-[var(--accent-ai)]/20'
             : 'border-[var(--grid-border)]'
         } ${
-          wordCell ? 'max-w-[240px]' : compact ? 'max-w-[280px]' : 'max-w-[400px]'
+          wordCell ? 'max-w-[300px]' : compact ? 'max-w-[380px]' : 'max-w-[440px]'
         }`}
       >
         {/* Cross-leader grid (十字リーダー入り升目) */}
@@ -249,7 +413,11 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
             className="pointer-events-none absolute inset-0 flex items-center justify-center font-kyokasho text-[var(--accent-ai)]"
             style={{
               opacity: watermarkOpacity,
-              fontSize: wordCell ? 'clamp(92px, 14vw, 172px)' : compact ? '196px' : '270px',
+              fontSize: wordCell
+                ? 'clamp(112px, 16vw, 210px)'
+                : compact
+                  ? 'clamp(180px, 28vw, 290px)'
+                  : '310px',
               lineHeight: 1,
             }}
           >

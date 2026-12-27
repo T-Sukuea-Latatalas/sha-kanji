@@ -5,6 +5,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   onSnapshot,
   orderBy,
@@ -31,7 +32,19 @@ import {
 import { KANJI_CATALOG } from '../data/kanjiCatalog';
 import { hiraganaToKatakana } from './kanjiLogic';
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Force HTTP long-polling so Firestore does not stall on WebChannel streaming
+// inside restricted networks, proxies, or embedded iframes.
+export const db = (() => {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+})();
 
 export enum OperationType {
   CREATE = 'create',
@@ -85,12 +98,41 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function getFirestoreErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return '';
+}
+
+function isTransientOfflineError(error: unknown): boolean {
+  const code = getFirestoreErrorCode(error);
+  if (code === 'unavailable' || code === 'deadline-exceeded') return true;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    msg.includes('the client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
 export async function testFirestoreConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = getFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      // Expected under default-deny rules; confirms the Firestore backend responded.
+      return;
+    }
+    if (isTransientOfflineError(error)) {
+      console.warn(
+        'Firestore is temporarily unreachable; continuing in offline mode with local cache.'
+      );
+      return;
+    }
+    if (code === 'invalid-argument' || code === 'failed-precondition' || code === 'not-found') {
+      console.warn('Firestore configuration check returned:', code);
     }
   }
 }
@@ -170,6 +212,10 @@ export function subscribeUserProfile(
     },
     (error) => {
       onError?.(error);
+      if (isTransientOfflineError(error)) {
+        console.warn(`Firestore listener (${path}) is offline; using cached profile.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -269,6 +315,10 @@ export function subscribeDailyLogs(
     },
     (error) => {
       onError?.(error);
+      if (isTransientOfflineError(error)) {
+        console.warn(`Firestore listener (${path}) is offline; using cached logs.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -433,6 +483,10 @@ export function subscribeGlobalVocabSource(
     },
     (error) => {
       onError?.(error);
+      if (isTransientOfflineError(error)) {
+        console.warn(`Firestore listener (${path}) is offline; using cached vocabulary.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );

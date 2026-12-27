@@ -55,13 +55,10 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
         {mode === 'login' ? (
           <div className="mt-8 space-y-6">
-            <div className="border-t border-[var(--border-hairline)] pt-6 text-center space-y-2">
+            <div className="border-t border-[var(--border-hairline)] pt-6 text-center">
               <h1 className="text-base font-semibold text-[var(--text-ink)]">
-                はじめにログインしてください
+                ログイン
               </h1>
-              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                語彙の書き練習・教科書体の書き順確認・四種の特訓を利用するため、Google アカウントでログインします。
-              </p>
             </div>
 
             {authNotice && (
@@ -80,10 +77,6 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                 label="Google アカウントでログイン"
               />
             </div>
-
-            <p className="text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
-              表計算連携の許可は管理者のみに求めます。学習記録や設定はアカウントに紐づいて別端末とも共有されます。
-            </p>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-8 space-y-5 border-t border-[var(--border-hairline)] pt-6">

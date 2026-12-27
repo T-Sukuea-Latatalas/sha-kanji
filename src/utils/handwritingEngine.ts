@@ -1,5 +1,10 @@
 import { LearnedSample, RecognitionCandidate } from '../types/kanji';
-import { computeCosineSimilarity, fuseRecognitionCandidates } from './kanjiLogic';
+import {
+  computeCosineSimilarity,
+  computeSimilarityPercent,
+  fuseRecognitionCandidates,
+  sortCandidatesBySimilarity,
+} from './kanjiLogic';
 
 const LEARNED_STORAGE_KEY = 'sha_kanji_learned_samples_v1';
 const GRID_SIZE = 16;
@@ -77,13 +82,36 @@ export function extractCanvasFeatures(canvas: HTMLCanvasElement): CanvasFeatures
   let maxY = -1;
   let inkPixels = 0;
 
+  // Detect whether the canvas is a transparent drawing layer (like KanjiCanvas)
+  // so light-colored ink in dark mode is recognized identically to dark ink.
+  let hasTransparency = false;
+  const cornerIdx = [
+    0,
+    (width - 1) * 4,
+    (height - 1) * width * 4,
+    ((height - 1) * width + (width - 1)) * 4,
+  ];
+  for (const ci of cornerIdx) {
+    if (data[ci + 3] < 245) {
+      hasTransparency = true;
+      break;
+    }
+  }
+  if (!hasTransparency) {
+    for (let i = 3; i < data.length; i += 64) {
+      if (data[i] < 245) {
+        hasTransparency = true;
+        break;
+      }
+    }
+  }
+
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = (y * width + x) * 4;
       const alpha = data[idx + 3];
       const luminance = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      // Transparent background canvas (drawn strokes have alpha > 40) OR white background with dark ink
-      const isInk = alpha > 40 && luminance < 220;
+      const isInk = hasTransparency ? alpha > 40 : alpha > 40 && luminance < 220;
       if (isInk) {
         inkPixels++;
         if (x < minX) minX = x;
@@ -106,33 +134,51 @@ export function extractCanvasFeatures(canvas: HTMLCanvasElement): CanvasFeatures
   const offsetX = minX - Math.floor((cropSide - boxW) / 2);
   const offsetY = minY - Math.floor((cropSide - boxH) / 2);
 
-  // Render cropped normalized square to offscreen 16x16 canvas
-  const off = document.createElement('canvas');
-  off.width = GRID_SIZE;
-  off.height = GRID_SIZE;
-  const offCtx = off.getContext('2d', { willReadFrequently: true });
-  if (!offCtx) return empty;
-
-  offCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
-  offCtx.imageSmoothingEnabled = true;
-  offCtx.drawImage(canvas, offsetX, offsetY, cropSide, cropSide, 0, 0, GRID_SIZE, GRID_SIZE);
-
-  const small = offCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data;
-  const grid: number[] = [];
+  // Build the 16x16 density grid directly from ImageData (exact box-pooling) so thin
+  // strokes and out-of-bounds padded crops never disappear under Canvas2D drawImage downscaling.
+  const rawGrid = new Array(GRID_SIZE * GRID_SIZE).fill(0);
   let sumWeight = 0;
   let sumX = 0;
   let sumY = 0;
 
+  for (let y = minY; y <= maxY; y++) {
+    const rowOff = y * width * 4;
+    const ny = (y - offsetY) / cropSide;
+    const gy = Math.min(GRID_SIZE - 1, Math.max(0, Math.floor(ny * GRID_SIZE)));
+    for (let x = minX; x <= maxX; x++) {
+      const idx = rowOff + x * 4;
+      const alpha = data[idx + 3];
+      const luminance = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      const isInk = hasTransparency ? alpha > 40 : alpha > 40 && luminance < 220;
+      if (!isInk) continue;
+
+      const weight = hasTransparency ? alpha / 255 : (alpha / 255) * (1 - (luminance / 255) * 0.85);
+      const nx = (x - offsetX) / cropSide;
+      const gx = Math.min(GRID_SIZE - 1, Math.max(0, Math.floor(nx * GRID_SIZE)));
+      rawGrid[gy * GRID_SIZE + gx] += weight;
+      sumWeight += weight;
+      sumX += weight * nx;
+      sumY += weight * ny;
+    }
+  }
+
+  // Gentle 3x3 smoothing tolerates natural 1-cell position jitter between hand strokes and textbook fonts
+  const grid = new Array(GRID_SIZE * GRID_SIZE).fill(0);
+  const cellArea = Math.max(1, (cropSide / GRID_SIZE) ** 2);
   for (let y = 0; y < GRID_SIZE; y++) {
     for (let x = 0; x < GRID_SIZE; x++) {
-      const i = (y * GRID_SIZE + x) * 4;
-      const a = small[i + 3] / 255;
-      const lum = (0.299 * small[i] + 0.587 * small[i + 1] + 0.114 * small[i + 2]) / 255;
-      const weight = a * (1 - lum * 0.85);
-      grid.push(Number(weight.toFixed(4)));
-      sumWeight += weight;
-      sumX += weight * (x / (GRID_SIZE - 1));
-      sumY += weight * (y / (GRID_SIZE - 1));
+      let acc = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= GRID_SIZE) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= GRID_SIZE) continue;
+          const k = dx === 0 && dy === 0 ? 1 : dx === 0 || dy === 0 ? 0.35 : 0.15;
+          acc += rawGrid[yy * GRID_SIZE + xx] * k;
+        }
+      }
+      grid[y * GRID_SIZE + x] = Number((acc / cellArea).toFixed(4));
     }
   }
 
@@ -171,9 +217,21 @@ export function getKanjiTemplateGrid(kanji: string): number[] {
 }
 
 /**
- * Tesseract.js 用に白背景・黒インク・余白付き画像へ整える
+ * Tesseract.js 用に白背景・黒インク・余白付き画像へ整える（ダークモードの白インクも黒へ変換）
  */
 function prepareOcrImage(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
+  const mask = document.createElement('canvas');
+  mask.width = sourceCanvas.width;
+  mask.height = sourceCanvas.height;
+  const maskCtx = mask.getContext('2d');
+  if (maskCtx) {
+    maskCtx.drawImage(sourceCanvas, 0, 0);
+    maskCtx.globalCompositeOperation = 'source-in';
+    maskCtx.fillStyle = '#181B1F';
+    maskCtx.fillRect(0, 0, mask.width, mask.height);
+    maskCtx.globalCompositeOperation = 'source-over';
+  }
+
   const out = document.createElement('canvas');
   out.width = 256;
   out.height = 256;
@@ -182,9 +240,7 @@ function prepareOcrImage(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, out.width, out.height);
-
-  // Draw source centered with clean padding
-  ctx.drawImage(sourceCanvas, 20, 20, out.width - 40, out.height - 40);
+  ctx.drawImage(maskCtx ? mask : sourceCanvas, 20, 20, out.width - 40, out.height - 40);
   return out;
 }
 
@@ -286,13 +342,52 @@ export async function recognizeHandwriting(params: {
     }
   }
 
-  const candidates = fuseRecognitionCandidates({
+  // 1. Ensure OCR-proposed characters also have real shape similarity computed
+  const knownSet = new Set(knownKanjiList);
+  const extendedTemplateScores = [...templateScores];
+  for (const ch of ocrChars) {
+    if (ch && !knownSet.has(ch)) {
+      knownSet.add(ch);
+      extendedTemplateScores.push({
+        kanji: ch,
+        score: computeCosineSimilarity(features.grid, getKanjiTemplateGrid(ch)),
+      });
+    }
+  }
+
+  const rawCandidates = fuseRecognitionCandidates({
     ocrChars,
     queryGrid: features.grid,
     queryStrokeCount: strokeCount,
     learnedSamples,
-    templateScores,
+    templateScores: extendedTemplateScores,
   });
+
+  // Compute honest 0-100% shape closeness against the recognized character's
+  // textbook template and any user-learned samples for that same character.
+  // Down-rank OCR guesses whose visual shape barely matches the ink (< 25%).
+  const candidates: RecognitionCandidate[] = sortCandidatesBySimilarity(
+    rawCandidates.map((cand) => {
+      const templatePct = computeSimilarityPercent(
+        features.grid,
+        getKanjiTemplateGrid(cand.kanji)
+      );
+      let bestLearnedPct = 0;
+      for (const sample of learnedSamples) {
+        if (sample.kanji === cand.kanji) {
+          const pct = computeSimilarityPercent(features.grid, sample.grid);
+          if (pct > bestLearnedPct) bestLearnedPct = pct;
+        }
+      }
+      const similarityPercent = Math.max(templatePct, bestLearnedPct);
+      const shapeFactor = similarityPercent < 25 ? 0.25 : similarityPercent < 35 ? 0.6 : 1;
+      return {
+        ...cand,
+        score: Number((cand.score * shapeFactor).toFixed(4)),
+        similarityPercent,
+      };
+    })
+  );
 
   return {
     candidates,

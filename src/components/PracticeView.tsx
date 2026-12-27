@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -7,15 +7,15 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  Loader2,
   PenTool,
-  ScanText,
 } from 'lucide-react';
 import { Handedness, KanjiEntry, LearnedSample, RecognitionCandidate } from '../types/kanji';
-import { KanjiCanvas, KanjiCanvasHandle } from './KanjiCanvas';
+import { KanjiCanvas, KanjiCanvasHandle, KanjiSquareSize } from './KanjiCanvas';
 import { StrokeOrderViewer } from './StrokeOrderViewer';
 import {
-  getUnicodeHex,
-  replaceWordWithKatakana,
+  resolveSelectedCandidate,
+  splitExampleByWord,
   splitWordChars,
 } from '../utils/kanjiLogic';
 import {
@@ -23,6 +23,9 @@ import {
   recognizeHandwriting,
   recordLearnedSample,
 } from '../utils/handwritingEngine';
+import { resolveCharMetadata } from '../data/charMetadata';
+import { detectFourCornerForKanji } from '../utils/fourCornerDetector';
+import { loadStrokeAnimationData } from '../utils/kanjiVgLoader';
 
 interface PracticeViewProps {
   entries: KanjiEntry[];
@@ -59,18 +62,23 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   onRecordStudyEvent,
 }) => {
   const canvasRefs = useRef<Array<KanjiCanvasHandle | null>>([]);
+  const ocrTimersRef = useRef<Record<number, number>>({});
+  const ocrSeqRef = useRef<Record<number, number>>({});
+  const practiceRecordedRef = useRef<string | null>(null);
+
   const [stageMode, setStageMode] = useState<StageMode>('write');
   const [showWatermark, setShowWatermark] = useState(true);
-  const [watermarkOpacity, setWatermarkOpacity] = useState(0.18);
+  const [watermarkOpacity, setWatermarkOpacity] = useState(0.16);
   const [showDiagonals, setShowDiagonals] = useState(false);
-  const [revealWord, setRevealWord] = useState(false);
   const [activeCharIndex, setActiveCharIndex] = useState(0);
 
-  const [isRecognizing, setIsRecognizing] = useState(false);
-  const [progressText, setProgressText] = useState('');
+  const [recognizingCells, setRecognizingCells] = useState<Record<number, boolean>>({});
   const [charResults, setCharResults] = useState<Record<number, CharRecognitionResult>>({});
+  const [selectedChars, setSelectedChars] = useState<Record<number, string>>({});
+  const [dynamicCharMeta, setDynamicCharMeta] = useState<
+    Record<string, { strokes: number; fourCorner: string }>
+  >({});
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
-  const [customLearnChar, setCustomLearnChar] = useState('');
 
   const wordChars = useMemo(() => splitWordChars(selectedEntry.word), [selectedEntry.word]);
   const safeActiveIdx = Math.min(activeCharIndex, Math.max(0, wordChars.length - 1));
@@ -81,7 +89,44 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     [entries, selectedEntry.id]
   );
 
-  // Include every character across all vocabulary words
+  // Per-character metadata dynamically follows whichever box is clicked
+  const activeBaseMeta = useMemo(
+    () => resolveCharMetadata(activeChar, selectedEntry, entries),
+    [activeChar, selectedEntry, entries]
+  );
+  const activeMeta = useMemo(() => {
+    if (activeBaseMeta.isExact) return activeBaseMeta;
+    const dyn = dynamicCharMeta[activeChar];
+    if (!dyn) return activeBaseMeta;
+    return {
+      ...activeBaseMeta,
+      strokes: dyn.strokes || activeBaseMeta.strokes,
+      fourCorner: dyn.fourCorner || activeBaseMeta.fourCorner,
+    };
+  }, [activeBaseMeta, dynamicCharMeta, activeChar]);
+
+  useEffect(() => {
+    if (!activeChar || activeBaseMeta.isExact || dynamicCharMeta[activeChar]) return;
+    let alive = true;
+    Promise.all([
+      loadStrokeAnimationData(activeChar).catch(() => null),
+      detectFourCornerForKanji(activeChar, entries).catch(() => null),
+    ]).then(([strokeData, fcData]) => {
+      if (!alive) return;
+      setDynamicCharMeta((prev) => ({
+        ...prev,
+        [activeChar]: {
+          strokes: strokeData?.outlines.length ?? 0,
+          fourCorner: fcData?.code ?? '',
+        },
+      }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeChar, activeBaseMeta.isExact, dynamicCharMeta, entries]);
+
+  // Include every character across all vocabulary words for instant template matching
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
@@ -90,99 +135,201 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     return Array.from(set);
   }, [entries]);
 
-  const learnedCountForActive = useMemo(
-    () => learnedSamples.filter((s) => s.kanji === activeChar).length,
-    [learnedSamples, activeChar]
-  );
-
+  // Example sentence keeps the actual vocabulary word (NOT katakana) highlighted in red
   const exampleSegments = useMemo(
-    () =>
-      replaceWordWithKatakana(
-        selectedEntry.example,
-        selectedEntry.word,
-        selectedEntry.katakana
-      ),
-    [selectedEntry]
+    () => splitExampleByWord(selectedEntry.example, selectedEntry.word),
+    [selectedEntry.example, selectedEntry.word]
   );
 
+  const cancelAllOcrTimers = useCallback(() => {
+    Object.values(ocrTimersRef.current).forEach((timerId) => {
+      window.clearTimeout(timerId);
+    });
+    ocrTimersRef.current = {};
+  }, []);
+
+  // Reset canvases, results, and pending timers whenever entry changes
   useEffect(() => {
+    cancelAllOcrTimers();
+    ocrSeqRef.current = {};
+    practiceRecordedRef.current = null;
     canvasRefs.current.forEach((ref) => ref?.clear());
     setActiveCharIndex(0);
     setCharResults({});
+    setSelectedChars({});
+    setRecognizingCells({});
     setFeedbackBanner(null);
-    setRevealWord(false);
-    setCustomLearnChar('');
-  }, [selectedEntry.id]);
+  }, [selectedEntry.id, cancelAllOcrTimers]);
+
+  useEffect(() => {
+    return () => cancelAllOcrTimers();
+  }, [cancelAllOcrTimers]);
+
+  const handlePrev = useCallback(() => {
+    if (entries.length === 0) return;
+    const nextIdx = currentIdx <= 0 ? entries.length - 1 : currentIdx - 1;
+    onSelectEntry(entries[nextIdx]);
+  }, [entries, currentIdx, onSelectEntry]);
+
+  const handleNext = useCallback(() => {
+    if (entries.length === 0) return;
+    const nextIdx = currentIdx >= entries.length - 1 ? 0 : currentIdx + 1;
+    onSelectEntry(entries[nextIdx]);
+  }, [entries, currentIdx, onSelectEntry]);
+
+  // Allow Left/Right arrow keys to switch vocabulary when not typing in an input
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        handlePrev();
+      } else if (e.key === 'ArrowRight') {
+        handleNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handlePrev, handleNext]);
 
   const handleClearAll = () => {
+    cancelAllOcrTimers();
+    ocrSeqRef.current = {};
     canvasRefs.current.forEach((ref) => ref?.clear());
     setCharResults({});
+    setSelectedChars({});
+    setRecognizingCells({});
     setFeedbackBanner(null);
   };
 
-  const handleRecognizeWord = async () => {
-    const targets = wordChars
-      .map((char, idx) => ({
-        char,
-        idx,
-        handle: canvasRefs.current[idx],
-      }))
-      .filter((t) => t.handle && t.handle.hasInk());
+  /**
+   * Automatically recognize a cell right after a stroke/undo/clear:
+   * 1) Run instant local template + learned sample matching immediately.
+   * 2) Schedule a debounced Tesseract.js OCR pass to refine candidates with staleness guard.
+   */
+  const handleCellStrokeChange = useCallback(
+    (idx: number, strokeCount: number) => {
+      if (ocrTimersRef.current[idx] !== undefined) {
+        window.clearTimeout(ocrTimersRef.current[idx]);
+        delete ocrTimersRef.current[idx];
+      }
 
-    if (targets.length === 0) {
-      setFeedbackBanner('まず升目に文字を書いてから「語彙を読む」を押してください。');
-      return;
-    }
+      const nextSeq = (ocrSeqRef.current[idx] ?? 0) + 1;
+      ocrSeqRef.current[idx] = nextSeq;
 
-    setIsRecognizing(true);
-    setFeedbackBanner(null);
-    const nextResults: Record<number, CharRecognitionResult> = { ...charResults };
-    let recordedAnyInk = false;
+      // Reset manual pick whenever strokes change so the new highest-% match is auto-selected
+      setSelectedChars((prev) => {
+        if (!(idx in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[idx];
+        return copy;
+      });
 
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        const t = targets[i];
-        const canvas = t.handle?.getCanvas();
-        const strokes = t.handle?.getStrokeCount() ?? 0;
-        if (!canvas) continue;
-        setProgressText(`${t.idx + 1}文字目を読み取り中…（${i + 1}/${targets.length}）`);
+      if (strokeCount <= 0) {
+        setCharResults((prev) => {
+          if (!(idx in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[idx];
+          return copy;
+        });
+        setRecognizingCells((prev) => {
+          if (!prev[idx]) return prev;
+          const copy = { ...prev };
+          delete copy[idx];
+          return copy;
+        });
+        return;
+      }
 
-        const result = await recognizeHandwriting({
-          canvas,
-          strokeCount: strokes,
+      const targetHandle = canvasRefs.current[idx];
+      const canvas = targetHandle?.getCanvas();
+      const targetChar = wordChars[idx] ?? '';
+      if (!canvas) return;
+
+      // Record practice once per vocabulary visit when the user begins writing
+      if (practiceRecordedRef.current !== selectedEntry.id) {
+        practiceRecordedRef.current = selectedEntry.id;
+        onRecordStudyEvent('practice');
+      }
+
+      // Phase 1: Instant local match (template + learned samples)
+      void recognizeHandwriting({
+        canvas,
+        strokeCount,
+        knownKanjiList,
+        learnedSamples,
+        useTesseract: false,
+      }).then((fastResult) => {
+        if (ocrSeqRef.current[idx] !== nextSeq) return;
+        setCharResults((prev) => ({
+          ...prev,
+          [idx]: {
+            char: targetChar,
+            candidates: fastResult.candidates,
+            ocrUsed: false,
+            features: fastResult.features,
+            strokeCount,
+          },
+        }));
+      });
+
+      // Phase 2: Debounced Tesseract.js OCR refinement
+      setRecognizingCells((prev) => ({ ...prev, [idx]: true }));
+      ocrTimersRef.current[idx] = window.setTimeout(() => {
+        delete ocrTimersRef.current[idx];
+        const liveHandle = canvasRefs.current[idx];
+        const liveCanvas = liveHandle?.getCanvas();
+        const liveStrokes = liveHandle?.getStrokeCount() ?? 0;
+        if (!liveCanvas || liveStrokes <= 0) {
+          setRecognizingCells((prev) => {
+            const copy = { ...prev };
+            delete copy[idx];
+            return copy;
+          });
+          return;
+        }
+
+        void recognizeHandwriting({
+          canvas: liveCanvas,
+          strokeCount: liveStrokes,
           knownKanjiList,
           learnedSamples,
           useTesseract: true,
-          onProgress: (status) => setProgressText(`${t.idx + 1}文字目：${status}`),
-        });
-
-        nextResults[t.idx] = {
-          char: t.char,
-          candidates: result.candidates,
-          ocrUsed: result.ocrUsed,
-          notice: result.notice,
-          features: result.features,
-          strokeCount: strokes,
-        };
-        if (result.features.inkPixels > 0) {
-          recordedAnyInk = true;
-        }
-      }
-
-      setCharResults(nextResults);
-      if (targets[0]) {
-        setActiveCharIndex(targets[0].idx);
-      }
-      if (recordedAnyInk) {
-        onRecordStudyEvent('practice');
-      }
-    } finally {
-      setIsRecognizing(false);
-      setProgressText('');
-    }
-  };
-
-  const activeResult = charResults[safeActiveIdx] ?? null;
+        })
+          .then((ocrResult) => {
+            if (ocrSeqRef.current[idx] !== nextSeq) return;
+            setCharResults((prev) => ({
+              ...prev,
+              [idx]: {
+                char: targetChar,
+                candidates: ocrResult.candidates,
+                ocrUsed: ocrResult.ocrUsed,
+                notice: ocrResult.notice,
+                features: ocrResult.features,
+                strokeCount: liveStrokes,
+              },
+            }));
+          })
+          .finally(() => {
+            if (ocrSeqRef.current[idx] !== nextSeq) return;
+            setRecognizingCells((prev) => {
+              const copy = { ...prev };
+              delete copy[idx];
+              return copy;
+            });
+          });
+      }, 650);
+    },
+    [knownKanjiList, learnedSamples, onRecordStudyEvent, selectedEntry.id, wordChars]
+  );
 
   const handleConfirmLearn = (kanjiChar: string, targetIdx: number = safeActiveIdx) => {
     const targetResult = charResults[targetIdx];
@@ -202,122 +349,114 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     onRecordStudyEvent('learned');
     const totalForChar = updated.filter((s) => s.kanji === ch).length;
     setFeedbackBanner(
-      `${targetIdx + 1}文字目「${ch}」の手書きの特徴を記憶しました（この字の記録 ${totalForChar} 件）。`
+      `${targetIdx + 1}文字目「${ch}」を記憶しました（${totalForChar} 件）。`
     );
-    setCustomLearnChar('');
-  };
-
-  const handlePrev = () => {
-    if (entries.length === 0) return;
-    const nextIdx = currentIdx <= 0 ? entries.length - 1 : currentIdx - 1;
-    onSelectEntry(entries[nextIdx]);
-  };
-
-  const handleNext = () => {
-    if (entries.length === 0) return;
-    const nextIdx = currentIdx >= entries.length - 1 ? 0 : currentIdx + 1;
-    onSelectEntry(entries[nextIdx]);
   };
 
   const stageOrderClass = handedness === 'right' ? 'lg:order-2' : 'lg:order-1';
   const deckOrderClass = handedness === 'right' ? 'lg:order-1' : 'lg:order-2';
 
-  const gridColsClass =
+  const scrollNeedsHint = wordChars.length > 4;
+  const squareSize: KanjiSquareSize =
     wordChars.length === 1
-      ? 'grid-cols-1 max-w-[360px] mx-auto'
+      ? 'xl'
       : wordChars.length === 2
-        ? 'grid-cols-2'
+        ? 'lg'
         : wordChars.length === 3
-          ? 'grid-cols-2 sm:grid-cols-3'
-          : 'grid-cols-2 sm:grid-cols-2';
-
-  const recognizedSummary = wordChars
-    .map((_, idx) => charResults[idx]?.candidates[0]?.kanji ?? '□')
-    .join('');
+          ? 'md'
+          : 'sm';
+  const candGridClass =
+    squareSize === 'sm' ? 'grid-cols-5 sm:grid-cols-6' : 'grid-cols-3';
 
   return (
-    <div className="space-y-8">
-      <section className="flex flex-col justify-between gap-4 border-b border-[var(--border-hairline)] pb-5 md:flex-row md:items-end">
-        <div>
-          <h1 className="font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] sm:text-4xl">
+    <div className="space-y-5">
+      {/* Prominent Top Vocabulary Switcher Bar */}
+      <section className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1 className="font-kyokasho text-2xl font-semibold tracking-tight text-[var(--text-ink)] sm:text-3xl">
             学び場
           </h1>
-          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            漢字を、感じろ。語彙を一字ずつ升目に書き、教科書体と書き順で確かめます。
-          </p>
         </div>
 
-        <div className="flex items-center gap-3 text-sm text-[var(--text-muted)]">
-          <span className="tabular-nums">
-            第{selectedEntry.chapter}章 · {selectedEntry.chapterTitle}
-          </span>
-          <span aria-hidden="true">/</span>
-          <span className="font-mono tabular-nums">
-            {currentIdx + 1} / {entries.length}
-          </span>
-          <div className="ml-1 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handlePrev}
-              aria-label="前の語彙へ"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)]"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleNext}
-              aria-label="次の語彙へ"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)]"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+        <nav
+          aria-label="語彙の切り替え"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 sm:px-4"
+        >
+          <button
+            type="button"
+            onClick={handlePrev}
+            aria-label="前の語彙へ"
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 text-sm font-medium text-[var(--text-ink)] transition-colors hover:border-[var(--accent-ai)] hover:text-[var(--accent-ai)] whitespace-nowrap shrink-0"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>前の語彙</span>
+          </button>
+
+          <div className="flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-center text-xs sm:text-sm text-[var(--text-muted)]">
+            <span className="truncate">
+              第{selectedEntry.chapter}章 · {selectedEntry.chapterTitle}
+            </span>
+            <span aria-hidden="true" className="hidden sm:inline">/</span>
+            <span className="font-mono font-semibold tabular-nums text-[var(--text-ink)] whitespace-nowrap">
+              {currentIdx + 1} / {entries.length}
+            </span>
           </div>
-        </div>
+
+          <button
+            type="button"
+            onClick={handleNext}
+            aria-label="次の語彙へ"
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 text-sm font-medium text-[var(--text-ink)] transition-colors hover:border-[var(--accent-ai)] hover:text-[var(--accent-ai)] whitespace-nowrap shrink-0"
+          >
+            <span>次の語彙</span>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </nav>
       </section>
 
-      <section className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
-        {/* Writing Stage (Word-first multi-grid) */}
+      {/* Main Two-Column Practice Workspace */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Vertical Writing Cells Column (4 fixed-size squares fit on screen) */}
         <div
-          className={`rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 lg:col-span-7 ${stageOrderClass}`}
+          className={`rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 lg:col-span-6 ${stageOrderClass}`}
         >
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
               <button
                 type="button"
                 onClick={() => setStageMode('write')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
                   stageMode === 'write'
                     ? 'bg-[var(--bg-surface)] text-[var(--text-ink)] shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                 }`}
               >
-                <PenTool className="h-4 w-4" />
-                語彙を書く
+                <PenTool className="h-3.5 w-3.5" />
+                書く
               </button>
               <button
                 type="button"
                 onClick={() => setStageMode('strokeOrder')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
                   stageMode === 'strokeOrder'
                     ? 'bg-[var(--bg-surface)] text-[var(--text-ink)] shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                 }`}
               >
-                <BookOpen className="h-4 w-4" />
-                書き順を見る
+                <BookOpen className="h-3.5 w-3.5" />
+                書き順
               </button>
             </div>
 
             {stageMode === 'write' && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setShowWatermark((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
                 >
                   {showWatermark ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  透かし：{showWatermark ? 'あり' : 'なし'}
+                  透かし
                 </button>
                 <button
                   type="button"
@@ -332,39 +471,169 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           </div>
 
           {stageMode === 'write' ? (
-            <div className="space-y-5">
-              <div className={`grid gap-4 ${gridColsClass}`}>
-                {wordChars.map((ch, idx) => (
-                  <KanjiCanvas
-                    key={`${selectedEntry.id}-${idx}-${ch}`}
-                    ref={(el) => {
-                      canvasRefs.current[idx] = el;
-                    }}
-                    wordCell={wordChars.length > 1}
-                    active={idx === safeActiveIdx}
-                    cellLabel={
-                      wordChars.length > 1
-                        ? `${idx + 1}文字目${showWatermark || revealWord ? `（${ch}）` : ''}`
-                        : `対象語彙${showWatermark || revealWord ? `（${ch}）` : ''}`
-                    }
-                    watermarkChar={ch}
-                    watermarkOpacity={showWatermark ? watermarkOpacity : 0}
-                    showDiagonals={showDiagonals}
-                    darkMode={darkMode}
-                    sizeLabel={`${selectedEntry.word} の ${idx + 1} 文字目を書く升目`}
-                    onInteract={() => setActiveCharIndex(idx)}
-                  />
-                ))}
+            <div className="space-y-3">
+              {/* Fixed-height scroll viewport holding exactly 4 fixed-size squares */}
+              <div
+                data-testid="practice-vertical-scroll"
+                className="flex max-h-[624px] flex-col gap-2.5 overflow-y-auto pr-1 sm:max-h-[656px]"
+              >
+                {wordChars.map((ch, idx) => {
+                  const res = charResults[idx];
+                  const candidates = res?.candidates ?? [];
+                  const selectedCand = resolveSelectedCandidate(candidates, selectedChars[idx]);
+                  const isBusy = Boolean(recognizingCells[idx]);
+                  const simPct = selectedCand?.similarityPercent ?? 0;
+
+                  const sideContent = selectedCand ? (
+                    <div
+                      data-testid={`cell-read-result-${idx}`}
+                      className="space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-2 min-w-0">
+                          <span
+                            className={`font-kyokasho text-3xl font-semibold leading-none ${
+                              selectedCand.kanji === ch
+                                ? 'text-[var(--accent-tokiwa)]'
+                                : 'text-[var(--text-ink)]'
+                            }`}
+                          >
+                            {selectedCand.kanji}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono text-sm font-semibold tabular-nums text-[var(--text-ink)]">
+                            {simPct}%
+                            {isBusy && (
+                              <Loader2
+                                className="h-3 w-3 animate-spin text-[var(--text-muted)]"
+                                aria-label="読み取り中"
+                              />
+                            )}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveCharIndex(idx);
+                            handleConfirmLearn(selectedCand.kanji, idx);
+                          }}
+                          title="選択中の文字を学習記録に記憶"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-tokiwa)] transition-colors hover:opacity-85 whitespace-nowrap shrink-0"
+                        >
+                          <Check className="h-3 w-3" />
+                          記憶
+                        </button>
+                      </div>
+
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            selectedCand.kanji === ch
+                              ? 'bg-[var(--accent-tokiwa)]'
+                              : 'bg-[var(--accent-ai)]'
+                          }`}
+                          style={{ width: `${simPct}%` }}
+                        />
+                      </div>
+
+                      {candidates.length > 0 && (
+                        <div
+                          data-testid={`cell-candidates-${idx}`}
+                          className={`grid gap-1 pt-0.5 ${candGridClass}`}
+                        >
+                          {candidates.slice(0, 6).map((cand) => {
+                            const isSelected = cand.kanji === selectedCand.kanji;
+                            return (
+                              <button
+                                key={cand.kanji}
+                                type="button"
+                                aria-pressed={isSelected}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveCharIndex(idx);
+                                  setSelectedChars((prev) => ({
+                                    ...prev,
+                                    [idx]: cand.kanji,
+                                  }));
+                                }}
+                                className={`flex flex-col items-center justify-center rounded-md border px-0.5 transition-colors ${
+                                  squareSize === 'sm' ? 'py-0.5' : 'py-1.5'
+                                } ${
+                                  isSelected
+                                    ? 'border-[var(--accent-ai)] bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]'
+                                }`}
+                              >
+                                <span
+                                  className={`font-kyokasho leading-tight ${
+                                    squareSize === 'sm' ? 'text-base' : 'text-xl'
+                                  }`}
+                                >
+                                  {cand.kanji}
+                                </span>
+                                <span
+                                  className={`font-mono leading-none tabular-nums opacity-80 ${
+                                    squareSize === 'sm' ? 'text-[9px]' : 'text-[10px] mt-0.5'
+                                  }`}
+                                >
+                                  {cand.similarityPercent ?? 0}%
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : isBusy ? (
+                    <div className="pt-2 text-[var(--text-muted)]">
+                      <Loader2 className="h-4 w-4 animate-spin" aria-label="読み取り中" />
+                    </div>
+                  ) : null;
+
+                  return (
+                    <KanjiCanvas
+                      key={`${selectedEntry.id}-${idx}-${ch}`}
+                      ref={(el) => {
+                        canvasRefs.current[idx] = el;
+                      }}
+                      verticalRow
+                      squareSize={squareSize}
+                      sideContent={sideContent}
+                      active={idx === safeActiveIdx}
+                      cellLabel={`${idx + 1}文字目`}
+                      watermarkChar={ch}
+                      watermarkOpacity={showWatermark ? watermarkOpacity : 0}
+                      showDiagonals={showDiagonals}
+                      darkMode={darkMode}
+                      sizeLabel={`${idx + 1}文字目を書く升目`}
+                      onInteract={() => setActiveCharIndex(idx)}
+                      onStrokeChange={(count) => handleCellStrokeChange(idx, count)}
+                    />
+                  );
+                })}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] pt-4 sm:grid-cols-2 sm:items-center">
-                <label className="flex flex-col gap-1.5 text-xs text-[var(--text-muted)]">
-                  <span className="flex items-center justify-between">
-                    <span>透かしの濃さ</span>
-                    <span className="font-mono tabular-nums text-[var(--text-ink)]">
-                      {Math.round((showWatermark ? watermarkOpacity : 0) * 100)}%
-                    </span>
-                  </span>
+              {feedbackBanner && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-lg border border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] px-3 py-2 text-xs text-[var(--accent-tokiwa)]"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span>{feedbackBanner}</span>
+                </div>
+              )}
+
+              {scrollNeedsHint && (
+                <p className="text-right text-[11px] text-[var(--text-muted)] tabular-nums">
+                  全 {wordChars.length} 字
+                </p>
+              )}
+
+              {/* Compact writing guide controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-3 text-xs text-[var(--text-muted)]">
+                <label className="flex flex-1 min-w-[160px] items-center gap-2.5">
+                  <span className="whitespace-nowrap">透かしの濃さ</span>
                   <input
                     type="range"
                     min={0}
@@ -374,32 +643,25 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                     onChange={(e) => {
                       const val = Number(e.target.value) / 100;
                       setShowWatermark(val > 0);
-                      setWatermarkOpacity(val > 0 ? val : 0.18);
+                      setWatermarkOpacity(val > 0 ? val : 0.16);
                     }}
-                    className="h-2 w-full cursor-pointer accent-[var(--accent-ai)]"
+                    className="h-1.5 flex-1 cursor-pointer accent-[var(--accent-ai)]"
                   />
+                  <span className="w-9 text-right font-mono tabular-nums text-[var(--text-ink)]">
+                    {Math.round((showWatermark ? watermarkOpacity : 0) * 100)}%
+                  </span>
                 </label>
 
-                <label className="inline-flex cursor-pointer items-center justify-start gap-2 text-xs text-[var(--text-muted)] sm:justify-end">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={showDiagonals}
                     onChange={(e) => setShowDiagonals(e.target.checked)}
-                    className="h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-ai)]"
+                    className="h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--accent-ai)]"
                   />
-                  ななめの補助線を表示
+                  ななめ補助線
                 </label>
               </div>
-
-              <button
-                type="button"
-                onClick={handleRecognizeWord}
-                disabled={isRecognizing}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent-ai)] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-ai-hover)] disabled:opacity-60 whitespace-nowrap"
-              >
-                <ScanText className="h-4 w-4" />
-                {isRecognizing ? progressText || '読み取り中…' : '語彙を読む'}
-              </button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -430,247 +692,95 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           )}
         </div>
 
-        {/* Concept Deck */}
-        <div className={`space-y-6 lg:col-span-5 ${deckOrderClass}`}>
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
-              <div>
-                <div className="text-xs text-[var(--text-muted)]">書く語彙（全 {wordChars.length} 字）</div>
-                <div className="mt-1.5 font-kyokasho text-5xl font-semibold leading-tight text-[var(--text-ink)]">
-                  {revealWord ? selectedEntry.word : selectedEntry.katakana}
-                </div>
-                <div className="mt-1 text-sm text-[var(--text-muted)]">
-                  {selectedEntry.reading}
-                </div>
-              </div>
+        {/* Right / Left Deck: Vertical Example Sentence + Small Red Meaning + Live Learning Panel */}
+        <div className={`space-y-5 lg:col-span-6 ${deckOrderClass}`}>
+          {/* Vertical Example Panel (NO standalone target word display; target word in red inside sentence) */}
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 sm:p-6">
+            <div
+              data-testid="vertical-example-area"
+              className="flex min-h-[280px] items-stretch justify-center overflow-x-auto rounded-lg bg-[var(--bg-canvas)] px-5 py-7 lg:min-h-[380px]"
+            >
+              <div className="flex flex-row items-start justify-center gap-6">
+                {/* Small red meaning positioned directly beside the vertical example sentence */}
+                <p
+                  data-testid="example-meaning-red"
+                  className="max-h-[340px] font-kyokasho text-xs leading-[1.85] tracking-[0.04em] text-[var(--accent-shu)]"
+                  style={{
+                    writingMode: 'vertical-rl',
+                    textOrientation: 'mixed',
+                  }}
+                >
+                  {selectedEntry.meaning}
+                </p>
 
-              <button
-                type="button"
-                onClick={() => setRevealWord((prev) => !prev)}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
-              >
-                {revealWord ? 'カタカナに戻す' : '語彙の漢字を見る'}
-              </button>
+                {/* Thin vertical separator */}
+                <div
+                  aria-hidden="true"
+                  className="w-px self-stretch bg-[var(--border-hairline)]/80"
+                />
+
+                {/* Vertical example sentence with actual vocabulary word in red (not katakana) */}
+                <p
+                  data-testid="example-sentence-vertical"
+                  className="max-h-[340px] font-kyokasho text-2xl leading-[2] tracking-[0.08em] text-[var(--text-ink)] sm:text-[26px]"
+                  style={{
+                    writingMode: 'vertical-rl',
+                    textOrientation: 'mixed',
+                  }}
+                >
+                  {exampleSegments.map((seg, i) =>
+                    seg.isTarget ? (
+                      <span
+                        key={i}
+                        className="font-semibold text-[var(--accent-shu)]"
+                      >
+                        {seg.text}
+                      </span>
+                    ) : (
+                      <span key={i}>{seg.text}</span>
+                    )
+                  )}
+                </p>
+              </div>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+            {/* Dynamic per-character structural metadata (updates when clicking each box) */}
+            <div
+              data-testid="active-char-meta"
+              className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]"
+            >
+              <span className="font-semibold text-[var(--accent-ai)]">
+                {safeActiveIdx + 1}文字目「<span className="font-kyokasho">{activeMeta.char}</span>」
+              </span>
+              <span aria-hidden="true">·</span>
               <span>
-                部首 <strong className="font-kyokasho font-semibold text-[var(--text-ink)]">{selectedEntry.radical}</strong>（{selectedEntry.radicalName}）
+                部首{' '}
+                <strong className="font-kyokasho font-semibold text-[var(--text-ink)]">
+                  {activeMeta.radical}
+                </strong>
+                {activeMeta.radicalName ? `（${activeMeta.radicalName}）` : ''}
               </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
-                総画 <strong className="font-medium text-[var(--text-ink)]">{selectedEntry.strokes}画</strong>
+                総画 {activeMeta.strokes > 0 ? `${activeMeta.strokes}画` : '—'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                四角号碼 <strong className="font-medium text-[var(--text-ink)]">{selectedEntry.fourCorner}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                {getUnicodeHex(selectedEntry.word)}
-              </span>
-            </div>
-
-            <div className="mt-5 rounded-lg bg-[var(--bg-canvas)] p-4">
-              <div className="text-xs font-medium text-[var(--text-muted)]">
-                例文（対象の語彙だけカタカナ表記）
-              </div>
-              <p className="mt-2 font-kyokasho text-lg leading-relaxed text-[var(--text-ink)]">
-                {exampleSegments.map((seg, i) =>
-                  seg.isTarget ? (
-                    <span
-                      key={i}
-                      className="mx-0.5 border-b-2 border-[var(--accent-ai)] px-1 font-sans font-semibold text-[var(--accent-ai)]"
-                    >
-                      {revealWord ? selectedEntry.word : seg.text}
-                    </span>
-                  ) : (
-                    <span key={i}>{seg.text}</span>
-                  )
-                )}
-              </p>
-              <p className="mt-3 text-sm leading-relaxed text-[var(--text-muted)]">
-                意味：{selectedEntry.meaning}
-              </p>
-              {selectedEntry.note && (
-                <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                  書き方の要点：{selectedEntry.note}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Recognition & Self-Learning Panel (per character inside the word) */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-semibold text-[var(--text-ink)]">
-                手書き認識と自己学習
-              </h2>
-              <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                「{activeChar}」{learnedCountForActive} 件 · 全体 {learnedSamples.length} 件
-              </span>
-            </div>
-
-            {Object.keys(charResults).length > 0 && (
-              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[var(--text-muted)]">読み取り結果</span>
-                  <span className="font-kyokasho text-lg font-semibold text-[var(--text-ink)] tracking-widest">
-                    {recognizedSummary}
+              {activeMeta.fourCorner && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    四角号碼 {activeMeta.fourCorner}
                   </span>
-                </div>
-                {wordChars.length > 1 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {wordChars.map((ch, idx) => {
-                      const res = charResults[idx];
-                      const selected = idx === safeActiveIdx;
-                      const matched = res?.candidates[0]?.kanji === ch;
-                      return (
-                        <button
-                          key={`res-tab-${idx}`}
-                          type="button"
-                          onClick={() => setActiveCharIndex(idx)}
-                          className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                            selected
-                              ? 'border-[var(--accent-ai)] bg-[var(--accent-ai-soft)] font-semibold text-[var(--accent-ai)]'
-                              : matched
-                                ? 'border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] text-[var(--accent-tokiwa)]'
-                                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
-                          }`}
-                        >
-                          {idx + 1}文字目：{res ? res.candidates[0]?.kanji ?? '？' : '未読'}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {feedbackBanner && (
-              <div
-                role="status"
-                className="flex items-start gap-2 rounded-lg border border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--accent-tokiwa)]"
-              >
-                <Check className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{feedbackBanner}</span>
-              </div>
-            )}
-
-            {activeResult ? (
-              <div className="space-y-4">
-                {activeResult.notice && (
-                  <p className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-muted)]">
-                    {activeResult.notice}
-                  </p>
-                )}
-
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>{safeActiveIdx + 1}文字目の候補（押すと記憶）</span>
-                  <span>{activeResult.ocrUsed ? 'Tesseract.js＋学習' : '字形照合＋学習'}</span>
-                </div>
-
-                <div className="grid grid-cols-4 gap-2">
-                  {activeResult.candidates.slice(0, 8).map((cand) => {
-                    const isTarget = cand.kanji === activeChar;
-                    const srcLabels = cand.sources
-                      .map((s) => (s === 'learned' ? '学習' : s === 'ocr' ? '読取' : '字形'))
-                      .join('·');
-                    return (
-                      <button
-                        key={cand.kanji}
-                        type="button"
-                        onClick={() => handleConfirmLearn(cand.kanji, safeActiveIdx)}
-                        className={`flex flex-col items-center justify-center rounded-lg border px-2 py-2 transition-colors ${
-                          isTarget
-                            ? 'border-[var(--accent-ai)] bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
-                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]'
-                        }`}
-                      >
-                        <span className="font-kyokasho text-2xl leading-none">{cand.kanji}</span>
-                        <span className="mt-1 text-[10px] text-[var(--text-muted)] whitespace-nowrap">
-                          {srcLabels}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
-                  <button
-                    type="button"
-                    onClick={() => handleConfirmLearn(activeChar, safeActiveIdx)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-tokiwa)] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:opacity-90 whitespace-nowrap"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    「{activeChar}」として記憶
-                  </button>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      maxLength={2}
-                      value={customLearnChar}
-                      onChange={(e) => setCustomLearnChar(e.target.value)}
-                      placeholder="別の文字"
-                      aria-label="別の文字として記憶する入力欄"
-                      className="w-20 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-sm text-[var(--text-ink)]"
-                    />
-                    <button
-                      type="button"
-                      disabled={!customLearnChar.trim()}
-                      onClick={() => handleConfirmLearn(customLearnChar, safeActiveIdx)}
-                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
-                    >
-                      訂正記憶
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-5 text-center text-xs text-[var(--text-muted)]">
-                各升目に語彙を書き、「語彙を読む」を押すと一文字ずつ判定・学習できます。
-              </div>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{activeMeta.unicode}</span>
+            </div>
+            {selectedEntry.note && (
+              <p className="mt-2.5 border-t border-[var(--border-hairline)] pt-2.5 text-xs leading-relaxed text-[var(--text-muted)]">
+                書き方の要点：{selectedEntry.note}
+              </p>
             )}
           </div>
-        </div>
-      </section>
-
-      <section className="border-t border-[var(--border-hairline)] pt-6">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[var(--text-ink)]">
-            語彙の選択（全 {entries.length} 語）
-          </h2>
-          <span className="text-xs text-[var(--text-muted)]">
-            押した語彙を上の升目で練習できます
-          </span>
-        </div>
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10">
-          {entries.map((entry) => {
-            const active = entry.id === selectedEntry.id;
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => onSelectEntry(entry)}
-                className={`flex flex-col items-center justify-center rounded-lg border px-2 py-2.5 transition-colors ${
-                  active
-                    ? 'border-[var(--accent-ai)] bg-[var(--accent-ai)] text-white'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]'
-                }`}
-              >
-                <span className="font-kyokasho text-lg font-semibold leading-none truncate max-w-full">
-                  {entry.word}
-                </span>
-                <span
-                  className={`mt-1 text-[10px] truncate max-w-full ${
-                    active ? 'text-white/85' : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  {entry.reading}
-                </span>
-              </button>
-            );
-          })}
         </div>
       </section>
     </div>

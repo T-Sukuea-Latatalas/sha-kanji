@@ -188,9 +188,6 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
           <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">
             語彙管理
           </h1>
-          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            この画面は管理者のみが開ける保護された管理領域です。
-          </p>
         </section>
 
         <section className="mx-auto max-w-lg rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
@@ -201,7 +198,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             管理者確認が必要です
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
-            Google スプレッドシートの編集・語彙の追加・学習記録の管理は、許可された管理者アカウントで接続した場合のみ利用できます。
+            管理者アカウントで接続してください。
           </p>
           {authNotice && (
             <p className="mt-4 rounded-lg border border-[var(--accent-shu)]/40 bg-[var(--accent-shu-soft)] px-3.5 py-2.5 text-xs text-[var(--accent-shu)]">
@@ -283,7 +280,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             Google スプレッドシート連携の許可
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
-            語彙の管理・表計算ソフトへの読み書きを行うため、この画面内でのみ有効な接続鍵を取得します。接続鍵は端末に保存されません。
+            スプレッドシートへの接続を許可してください。
           </p>
           {authNotice && (
             <p className="mt-4 rounded-lg border border-[var(--accent-shu)]/40 bg-[var(--accent-shu-soft)] px-3.5 py-2.5 text-xs text-[var(--accent-shu)]">
@@ -608,7 +605,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             語彙管理（管理者専用）
           </h1>
           <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            管理者：{user.email} · Google スプレッドシートや CSV で学習語彙を一元管理できます。
+            {user.email}
           </p>
         </div>
         <button
@@ -628,9 +625,6 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             <h2 className="text-lg font-semibold text-[var(--text-ink)]">
               Google スプレッドシート連携
             </h2>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-              利用者の許可のもとで、表の作成・読み込み・更新・追記を行います。接続鍵は保存せず、この画面内でのみ一時保持します。
-            </p>
           </div>
           {sheetMeta && (
             <a
@@ -835,7 +829,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
               手元の表計算（CSV）と語彙追加
             </h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              現在の学習語彙 {entries.length} 語 · 列の順：章・章題・漢字・熟語・読み・意味・例文・部首・部首名・総画・四角号碼・備考
+              列：章・章題・漢字・熟語・読み・意味・例文・部首・部首名・総画・四角号碼・備考
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -982,7 +976,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
             手書き認識の学習記録
           </h2>
           <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-            この端末に記憶されている書き癖データ：{learnedSamples.length} 件
+            記録：{learnedSamples.length} 件
           </p>
         </div>
         <button

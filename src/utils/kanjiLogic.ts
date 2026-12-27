@@ -83,6 +83,28 @@ export function replaceWordWithKatakana(
 }
 
 /**
+ * 例文の中で指定語彙（word）をカタカナに置換せず、そのまま強調区間として分割配列で返す
+ */
+export function splitExampleByWord(example: string, word: string): SentenceSegment[] {
+  const target = (word ?? '').trim();
+  if (!target || !example.includes(target)) {
+    return [{ text: example, isTarget: false }];
+  }
+
+  const parts = example.split(target);
+  const segments: SentenceSegment[] = [];
+  parts.forEach((part, idx) => {
+    if (part.length > 0) {
+      segments.push({ text: part, isTarget: false });
+    }
+    if (idx < parts.length - 1) {
+      segments.push({ text: target, isTarget: true });
+    }
+  });
+  return segments;
+}
+
+/**
  * 6種の索引順（既定値：章ごと）で並べ替える
  */
 export function sortKanjiEntries(
@@ -350,6 +372,40 @@ export function computeCosineSimilarity(a: number[], b: number[]): number {
   const denom = Math.sqrt(normA * normB);
   if (denom === 0) return 0;
   return Math.max(0, Math.min(1, dot / denom));
+}
+
+/**
+ * 256次元グリッドベクトル間の一致度を 0〜100 の整数パーセントで返す
+ */
+export function computeSimilarityPercent(a: number[], b: number[]): number {
+  const sim = computeCosineSimilarity(a, b);
+  return Math.max(0, Math.min(100, Math.round(sim * 100)));
+}
+
+/**
+ * 候補配列を一致度（similarityPercent）の降順、同率なら総合 score 降順で並べ替える
+ */
+export function sortCandidatesBySimilarity(
+  candidates: RecognitionCandidate[]
+): RecognitionCandidate[] {
+  return [...candidates].sort(
+    (a, b) => (b.similarityPercent ?? 0) - (a.similarityPercent ?? 0) || b.score - a.score
+  );
+}
+
+/**
+ * 明示的に選ばれた候補があればそれを、無ければ一致度が最も高い候補を返す
+ */
+export function resolveSelectedCandidate(
+  candidates: RecognitionCandidate[],
+  manualSelection?: string | null
+): RecognitionCandidate | null {
+  if (candidates.length === 0) return null;
+  if (manualSelection) {
+    const matched = candidates.find((c) => c.kanji === manualSelection);
+    if (matched) return matched;
+  }
+  return sortCandidatesBySimilarity(candidates)[0] ?? null;
 }
 
 /**

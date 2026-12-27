@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildTrainingQuestions,
   computeCosineSimilarity,
+  computeSimilarityPercent,
   csvToEntries,
   entriesToCsv,
   extractSpreadsheetId,
@@ -17,10 +18,14 @@ import {
   judgeWritingAnswer,
   katakanaToHiragana,
   replaceWordWithKatakana,
+  resolveSelectedCandidate,
+  sortCandidatesBySimilarity,
   sortKanjiEntries,
+  splitExampleByWord,
   splitWordChars,
 } from './kanjiLogic';
 import { KANJI_CATALOG } from '../data/kanjiCatalog';
+import { CHAR_METADATA_MAP, resolveCharMetadata } from '../data/charMetadata';
 
 test('kana conversions work symmetrically', () => {
   assert.equal(hiraganaToKatakana('しゃじつ'), 'シャジツ');
@@ -37,6 +42,22 @@ test('replaceWordWithKatakana replaces only target compound word', () => {
   assert.deepEqual(segs[0], { text: '彼は目の前の風景を', isTarget: false });
   assert.deepEqual(segs[1], { text: 'シャジツ', isTarget: true });
   assert.deepEqual(segs[2], { text: '的に描いた。', isTarget: false });
+});
+
+test('splitExampleByWord keeps original vocabulary word without katakana conversion', () => {
+  const segs = splitExampleByWord('彼は目の前の風景を写実的に描いた。', '写実');
+  assert.equal(segs.length, 3);
+  assert.deepEqual(segs[0], { text: '彼は目の前の風景を', isTarget: false });
+  assert.deepEqual(segs[1], { text: '写実', isTarget: true });
+  assert.deepEqual(segs[2], { text: '的に描いた。', isTarget: false });
+});
+
+test('computeSimilarityPercent returns rounded 0-100 similarity scores', () => {
+  assert.equal(computeSimilarityPercent([1, 0, 1, 0], [1, 0, 1, 0]), 100);
+  assert.equal(computeSimilarityPercent([1, 0, 1, 0], [0, 1, 0, 1]), 0);
+  assert.equal(computeSimilarityPercent([], []), 0);
+  const partial = computeSimilarityPercent([1, 1, 0, 0], [1, 0, 0, 0]);
+  assert.equal(partial, 71);
 });
 
 test('Unicode and KanjiVG hex codes format properly', () => {
@@ -192,5 +213,52 @@ test('splitWordChars, isKanjiChar, and judgeWordHandwritingCandidates evaluate c
   assert.equal(partial.allMatched, false);
   assert.deepEqual(partial.charMatches, [true, false]);
   assert.equal(partial.predictedWord, '写永');
+});
+
+test('sortCandidatesBySimilarity and resolveSelectedCandidate prefer highest percent with manual override', () => {
+  const cands = [
+    { kanji: '永', score: 0.9, sources: ['ocr' as const], similarityPercent: 62 },
+    { kanji: '水', score: 0.5, sources: ['template' as const], similarityPercent: 88 },
+    { kanji: '本', score: 0.7, sources: ['template' as const], similarityPercent: 88 },
+  ];
+  const sorted = sortCandidatesBySimilarity(cands);
+  assert.deepEqual(
+    sorted.map((c) => c.kanji),
+    ['本', '水', '永']
+  );
+  assert.equal(resolveSelectedCandidate(cands)?.kanji, '本');
+  assert.equal(resolveSelectedCandidate(cands, '永')?.kanji, '永');
+  assert.equal(resolveSelectedCandidate(cands, '無')?.kanji, '本');
+  assert.equal(resolveSelectedCandidate([]), null);
+});
+
+test('resolveCharMetadata provides accurate per-character metadata for every built-in vocabulary kanji', () => {
+  const entry = KANJI_CATALOG[0]; // 写実
+  const meta1 = resolveCharMetadata('写', entry, KANJI_CATALOG);
+  const meta2 = resolveCharMetadata('実', entry, KANJI_CATALOG);
+  assert.equal(meta1.radical, '冖');
+  assert.equal(meta1.strokes, 5);
+  assert.equal(meta1.unicode, 'U+5199');
+  assert.equal(meta2.radical, '宀');
+  assert.equal(meta2.strokes, 8);
+  assert.equal(meta2.unicode, 'U+5B9F');
+
+  for (const e of KANJI_CATALOG) {
+    for (const ch of Array.from(e.word)) {
+      assert.ok(CHAR_METADATA_MAP[ch], `missing metadata for ${ch}`);
+      const resolved = resolveCharMetadata(ch, e, KANJI_CATALOG);
+      assert.equal(resolved.isExact, true);
+      assert.ok(resolved.strokes > 0);
+      assert.ok(resolved.radicalStrokes > 0, `missing radicalStrokes for ${ch}`);
+    }
+  }
+
+  const tozan = KANJI_CATALOG.find((e) => e.word === '登山')!;
+  const tozanFirst = resolveCharMetadata('登', tozan, KANJI_CATALOG);
+  assert.equal(tozanFirst.radical, '癶');
+  assert.equal(tozanFirst.radicalStrokes, 5);
+  assert.equal(tozanFirst.strokes, 12);
+  assert.equal(tozanFirst.fourCorner, '12108');
+  assert.equal(tozanFirst.unicode, 'U+767B');
 });
 

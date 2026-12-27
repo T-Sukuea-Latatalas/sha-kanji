@@ -12,7 +12,6 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PenTool,
-  Search,
   Settings,
   Sun,
   Target,
@@ -71,7 +70,6 @@ import { OnboardingGate } from './components/OnboardingGate';
 import { HomeView } from './components/HomeView';
 import { PracticeView } from './components/PracticeView';
 import { IndexView } from './components/IndexView';
-import { SearchView } from './components/SearchView';
 import { TrainingView } from './components/TrainingView';
 import { SettingsView } from './components/SettingsView';
 import { VocabManagerView } from './components/VocabManagerView';
@@ -79,12 +77,17 @@ import { VocabManagerView } from './components/VocabManagerView';
 const VOCAB_STORAGE_KEY = 'sha_active_vocab_v1';
 const VOCAB_VERSION_KEY = 'sha_vocab_version_v1';
 
-const MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+const BASE_MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'ホーム', icon: Home },
   { id: 'practice', label: '学び場', icon: PenTool },
-  { id: 'index', label: '索引', icon: ListOrdered },
   { id: 'training', label: '特訓', icon: Target },
-  { id: 'search', label: '検索', icon: Search },
+  { id: 'index', label: '索引', icon: ListOrdered },
+];
+
+// Always pin 索引 at the very bottom even when new navigation items are added
+const MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+  ...BASE_MAIN_NAV_ITEMS.filter((item) => item.id !== 'index'),
+  ...BASE_MAIN_NAV_ITEMS.filter((item) => item.id === 'index'),
 ];
 
 function loadSavedVocab(): KanjiEntry[] {
@@ -129,7 +132,7 @@ export default function App() {
 
   // Quick-launch navigation context
   const [trainingPresetMode, setTrainingPresetMode] = useState<TrainingMode | undefined>(undefined);
-  const [searchOpenDraw, setSearchOpenDraw] = useState(false);
+  const [indexOpenDraw, setIndexOpenDraw] = useState(false);
 
   const [entries, setEntries] = useState<KanjiEntry[]>(() => loadSavedVocab());
   const [selectedId, setSelectedId] = useState<string>(() => {
@@ -427,8 +430,8 @@ export default function App() {
     if (tab === 'training') {
       setTrainingPresetMode(options?.trainingMode);
     }
-    if (tab === 'search') {
-      setSearchOpenDraw(Boolean(options?.openDrawSearch));
+    if (tab === 'index') {
+      setIndexOpenDraw(Boolean(options?.openDrawSearch));
     }
     setActiveTab(tab);
     setMobileMenuOpen(false);
@@ -564,136 +567,233 @@ export default function App() {
   const CloseIcon = isLeftHanded ? PanelRightClose : PanelLeftClose;
   const OpenIcon = isLeftHanded ? PanelRightOpen : PanelLeftOpen;
 
-  const renderSidebarContent = (isDesktop: boolean) => (
-    <div className="flex h-full flex-col justify-between p-4">
-      <div className="space-y-6">
-        {/* Brand + Collapse button */}
-        <div className="flex items-start justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => handleNavigate('home')}
-            className="block rounded-lg px-2 py-1 text-left transition-opacity hover:opacity-85"
+  const renderSidebarContent = (isDesktop: boolean) => {
+    const collapsed = isDesktop && !sidebarOpen;
+
+    return (
+      <div
+        className={`flex h-full flex-col justify-between transition-all duration-300 ease-in-out ${
+          collapsed ? 'p-3' : 'p-4'
+        }`}
+      >
+        <div className="space-y-5">
+          {/* Brand + Collapse/Expand button */}
+          <div
+            className={`flex items-center gap-2 ${
+              collapsed ? 'flex-col justify-center' : 'justify-between'
+            }`}
           >
-            <div className="font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] leading-none">
-              写。
-            </div>
-            <div className="mt-1.5 text-xs text-[var(--text-muted)]">
-              漢字を、感じろ。
-            </div>
-          </button>
-
-          {isDesktop ? (
             <button
               type="button"
-              onClick={() => handleToggleSidebar(false)}
-              aria-label="サイドバーを閉じる"
-              title="サイドバーを閉じる"
-              className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+              onClick={() => handleNavigate('home')}
+              title="写。ホーム"
+              aria-label="写。ホームへ"
+              className={`block rounded-lg text-left transition-opacity hover:opacity-85 ${
+                collapsed ? 'px-1 py-1 text-center' : 'px-2 py-1'
+              }`}
             >
-              <CloseIcon className="h-4 w-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="目録を閉じる"
-              className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-
-        {/* User Profile Summary */}
-        <div className="border-y border-[var(--border-hairline)] px-2 py-3">
-          <div className="text-[11px] text-[var(--text-muted)] truncate">
-            {settings.epithet || '学習者'}
-          </div>
-          <div className="mt-0.5 font-sans text-sm font-semibold text-[var(--text-ink)] truncate">
-            {settings.userName || '書生'}
-          </div>
-          <div className="mt-0.5 text-[10px] text-[var(--text-muted)] truncate">
-            {user.email}
-          </div>
-        </div>
-
-        {/* Main Navigation */}
-        <nav aria-label="主な移動先" className="space-y-1">
-          {MAIN_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+              <div
+                className={`font-kyokasho font-semibold tracking-tight text-[var(--text-ink)] leading-none transition-all duration-300 ${
+                  collapsed ? 'text-2xl' : 'text-3xl'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                {collapsed ? '写' : '写。'}
+              </div>
+              <div
+                className={`overflow-hidden whitespace-nowrap text-xs text-[var(--text-muted)] transition-all duration-300 ${
+                  collapsed ? 'mt-0 max-h-0 opacity-0' : 'mt-1.5 max-h-6 opacity-100'
+                }`}
+              >
+                漢字を、感じろ。
+              </div>
+            </button>
+
+            {isDesktop ? (
+              <button
+                type="button"
+                onClick={() => handleToggleSidebar(!sidebarOpen)}
+                aria-label={collapsed ? 'サイドバーを開く' : 'サイドバーを閉じる'}
+                title={collapsed ? 'サイドバーを開く' : 'サイドバーを閉じる'}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+              >
+                {collapsed ? (
+                  <OpenIcon className="h-4 w-4 transition-transform duration-300" />
+                ) : (
+                  <CloseIcon className="h-4 w-4 transition-transform duration-300" />
+                )}
               </button>
-            );
-          })}
-        </nav>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="目録を閉じる"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {/* User Profile Summary */}
+          <div
+            className={`overflow-hidden border-y border-[var(--border-hairline)] transition-all duration-300 ${
+              collapsed ? 'flex justify-center py-2.5 px-0' : 'px-2 py-3'
+            }`}
+          >
+            {collapsed ? (
+              <div
+                title={`${settings.userName || '書生'}（${settings.epithet || '学習者'}）`}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-ai-soft)] font-kyokasho text-sm font-semibold text-[var(--accent-ai)]"
+              >
+                {Array.from(settings.userName || '書')[0]}
+              </div>
+            ) : (
+              <div className="whitespace-nowrap">
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {settings.epithet || '学習者'}
+                </div>
+                <div className="mt-0.5 font-sans text-sm font-semibold text-[var(--text-ink)] truncate">
+                  {settings.userName || '書生'}
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] truncate">
+                  {user.email}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Main Navigation (特訓 above 索引; 索引 pinned strictly last) */}
+          <nav aria-label="主な移動先" className="space-y-1">
+            {MAIN_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={item.label}
+                  aria-label={item.label}
+                  onClick={() => handleNavigate(item.id)}
+                  className={`flex w-full items-center rounded-lg py-2.5 text-sm font-medium transition-all duration-200 whitespace-nowrap ${
+                    collapsed ? 'justify-center px-0 gap-0' : 'px-3 gap-3'
+                  } ${
+                    active
+                      ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span
+                    className={`overflow-hidden transition-all duration-200 ${
+                      collapsed ? 'max-w-0 opacity-0' : 'max-w-[160px] opacity-100'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Utilities */}
+        <div className="space-y-1 border-t border-[var(--border-hairline)] pt-4">
+          <button
+            type="button"
+            title="設定"
+            aria-label="設定"
+            onClick={() => handleNavigate('settings')}
+            className={`flex w-full items-center rounded-lg py-2.5 text-sm font-medium transition-all duration-200 whitespace-nowrap ${
+              collapsed ? 'justify-center px-0 gap-0' : 'px-3 gap-3'
+            } ${
+              activeTab === 'settings'
+                ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+            }`}
+          >
+            <Settings className="h-4 w-4 shrink-0" />
+            <span
+              className={`overflow-hidden transition-all duration-200 ${
+                collapsed ? 'max-w-0 opacity-0' : 'max-w-[160px] opacity-100'
+              }`}
+            >
+              設定
+            </span>
+          </button>
+
+          <button
+            type="button"
+            title="語彙管理"
+            aria-label="語彙管理"
+            onClick={() => handleNavigate('vocab')}
+            className={`flex w-full items-center rounded-lg py-2.5 text-sm font-medium transition-all duration-200 whitespace-nowrap ${
+              collapsed ? 'justify-center px-0' : 'justify-between px-3 gap-2'
+            } ${
+              activeTab === 'vocab'
+                ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center ${collapsed ? 'gap-0' : 'gap-3'}`}
+            >
+              <Lock className="h-4 w-4 shrink-0" />
+              <span
+                className={`overflow-hidden transition-all duration-200 ${
+                  collapsed ? 'max-w-0 opacity-0' : 'max-w-[120px] opacity-100'
+                }`}
+              >
+                語彙管理
+              </span>
+            </span>
+            {!collapsed && (
+              <span className="text-[10px] text-[var(--text-muted)]">
+                {isAdmin && accessToken ? '管理者' : '鍵'}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            title={isDark ? 'ライトモードにする' : 'ダークモードにする'}
+            aria-label={isDark ? 'ライトモードにする' : 'ダークモードにする'}
+            onClick={handleToggleThemeQuick}
+            className={`flex w-full items-center rounded-lg py-2 text-xs font-medium text-[var(--text-muted)] transition-all duration-200 hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] whitespace-nowrap ${
+              collapsed ? 'justify-center px-0 gap-0' : 'px-3 gap-3'
+            }`}
+          >
+            {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
+            <span
+              className={`overflow-hidden transition-all duration-200 ${
+                collapsed ? 'max-w-0 opacity-0' : 'max-w-[160px] opacity-100'
+              }`}
+            >
+              {isDark ? 'ライトモードにする' : 'ダークモードにする'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            title="ログアウト"
+            aria-label="ログアウト"
+            onClick={handleGoogleSignOut}
+            className={`flex w-full items-center rounded-lg py-2 text-xs font-medium text-[var(--text-muted)] transition-all duration-200 hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-shu)] whitespace-nowrap ${
+              collapsed ? 'justify-center px-0 gap-0' : 'px-3 gap-3'
+            }`}
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            <span
+              className={`overflow-hidden transition-all duration-200 ${
+                collapsed ? 'max-w-0 opacity-0' : 'max-w-[160px] opacity-100'
+              }`}
+            >
+              ログアウト
+            </span>
+          </button>
+        </div>
       </div>
-
-      {/* Bottom Utilities */}
-      <div className="space-y-1 border-t border-[var(--border-hairline)] pt-4">
-        <button
-          type="button"
-          onClick={() => handleNavigate('settings')}
-          className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-            activeTab === 'settings'
-              ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
-              : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
-          }`}
-        >
-          <Settings className="h-4 w-4 shrink-0" />
-          <span>設定</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleNavigate('vocab')}
-          className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-            activeTab === 'vocab'
-              ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
-              : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
-          }`}
-        >
-          <span className="inline-flex items-center gap-3">
-            <Lock className="h-4 w-4 shrink-0" />
-            <span>語彙管理</span>
-          </span>
-          <span className="text-[10px] text-[var(--text-muted)]">
-            {isAdmin && accessToken ? '管理者' : '鍵'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleThemeQuick}
-          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] whitespace-nowrap"
-        >
-          {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
-          <span>{isDark ? 'ライトモードにする' : 'ダークモードにする'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleGoogleSignOut}
-          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-shu)] whitespace-nowrap"
-        >
-          <LogOut className="h-4 w-4 shrink-0" />
-          <span>ログアウト</span>
-        </button>
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-ink)]">
@@ -730,59 +830,48 @@ export default function App() {
         )}
       </header>
 
-      {/* Mobile Slide-Over Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <div
-            className="absolute inset-0 bg-black/40"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-hidden="true"
-          />
-          <aside
-            className={`absolute inset-y-0 w-64 bg-[var(--bg-surface)] shadow-xl ${
-              isLeftHanded ? 'right-0' : 'left-0'
-            }`}
-          >
-            {renderSidebarContent(false)}
-          </aside>
-        </div>
-      )}
+      {/* Mobile Slide-Over Drawer (animated) */}
+      <div
+        className={`fixed inset-0 z-40 transition-opacity duration-300 lg:hidden ${
+          mobileMenuOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+        aria-hidden={!mobileMenuOpen}
+      >
+        <div
+          className="absolute inset-0 bg-black/40"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+        <aside
+          className={`absolute inset-y-0 w-64 bg-[var(--bg-surface)] shadow-xl transition-transform duration-300 ease-in-out ${
+            isLeftHanded
+              ? `right-0 ${mobileMenuOpen ? 'translate-x-0' : 'translate-x-full'}`
+              : `left-0 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`
+          }`}
+        >
+          {renderSidebarContent(false)}
+        </aside>
+      </div>
 
-      {/* Desktop Collapsible Sidebar + Main Layout */}
+      {/* Desktop Animated Collapsible Icon-Rail Sidebar + Main Layout */}
       <div
         className={`flex min-h-screen w-full ${
           isLeftHanded ? 'lg:flex-row-reverse' : 'lg:flex-row'
         }`}
       >
-        {sidebarOpen && (
-          <aside
-            className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 border-[var(--border-hairline)] bg-[var(--bg-surface)] ${sidebarBorderClass}`}
-          >
-            {renderSidebarContent(true)}
-          </aside>
-        )}
+        <aside
+          data-testid="desktop-sidebar"
+          data-collapsed={sidebarOpen ? 'false' : 'true'}
+          className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:shrink-0 overflow-hidden border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-[width] duration-300 ease-in-out ${sidebarBorderClass} ${
+            sidebarOpen ? 'lg:w-60' : 'lg:w-[72px]'
+          }`}
+        >
+          {renderSidebarContent(true)}
+        </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          {!sidebarOpen && (
-            <div
-              className={`hidden lg:flex sticky top-0 z-20 h-12 items-center border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-6 backdrop-blur-xs ${
-                isLeftHanded ? 'justify-end' : 'justify-start'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => handleToggleSidebar(true)}
-                aria-label="サイドバーを開く"
-                className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
-              >
-                <OpenIcon className="h-4 w-4" />
-                <span>目録を開く</span>
-              </button>
-            </div>
-          )}
-
           <main
-            className={`mx-auto w-full flex-1 px-4 py-8 sm:px-6 lg:px-10 ${
+            className={`mx-auto w-full flex-1 px-4 py-8 transition-[max-width] duration-300 sm:px-6 lg:px-10 ${
               sidebarOpen ? 'max-w-5xl' : 'max-w-6xl'
             }`}
           >
@@ -812,7 +901,14 @@ export default function App() {
             )}
 
             {activeTab === 'index' && (
-              <IndexView entries={entries} onPickEntry={handlePickEntry} />
+              <IndexView
+                entries={entries}
+                learnedSamples={learnedSamples}
+                onPickEntry={handlePickEntry}
+                handedness={settings.handedness}
+                darkMode={isDark}
+                initialOpenDraw={indexOpenDraw}
+              />
             )}
 
             {activeTab === 'training' && (
@@ -823,17 +919,6 @@ export default function App() {
                 darkMode={isDark}
                 initialMode={trainingPresetMode}
                 onRecordStudyEvent={handleRecordStudyEvent}
-              />
-            )}
-
-            {activeTab === 'search' && (
-              <SearchView
-                entries={entries}
-                learnedSamples={learnedSamples}
-                onPickEntry={handlePickEntry}
-                handedness={settings.handedness}
-                darkMode={isDark}
-                initialOpenDraw={searchOpenDraw}
               />
             )}
 
@@ -862,12 +947,9 @@ export default function App() {
           </main>
 
           <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:px-6 lg:px-10">
+            <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:px-6 lg:px-10">
               <span className="font-kyokasho text-sm font-semibold text-[var(--text-ink)]">
-                写。　漢字を、感じろ。
-              </span>
-              <span className="tabular-nums">
-                収録語彙 {entries.length} 語 · 手書き学習記録 {learnedSamples.length} 件
+                写。
               </span>
             </div>
           </footer>
