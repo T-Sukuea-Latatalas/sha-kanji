@@ -1,0 +1,278 @@
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { StrokePath } from '../types/kanji';
+import { Eraser, Undo2 } from 'lucide-react';
+
+export interface KanjiCanvasHandle {
+  getCanvas: () => HTMLCanvasElement | null;
+  getStrokeCount: () => number;
+  clear: () => void;
+  hasInk: () => boolean;
+}
+
+interface KanjiCanvasProps {
+  watermarkChar?: string;
+  watermarkOpacity?: number; // 0 to 0.5
+  showDiagonals?: boolean;
+  brushWidth?: number;
+  sizeLabel?: string;
+  compact?: boolean;
+  darkMode?: boolean;
+  onStrokeChange?: (strokeCount: number) => void;
+  ref?: React.Ref<KanjiCanvasHandle>;
+}
+
+const INTERNAL_RES = 512;
+
+export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
+  watermarkChar = '',
+  watermarkOpacity = 0.18,
+  showDiagonals = false,
+  brushWidth = 14,
+  sizeLabel = '手書き練習の升目',
+  compact = false,
+  darkMode = false,
+  onStrokeChange,
+  ref,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strokesRef = useRef<StrokePath[]>([]);
+  const activeStrokeRef = useRef<StrokePath | null>(null);
+  const isDrawingRef = useRef(false);
+  const [strokeCount, setStrokeCount] = useState(0);
+
+  const inkColor = darkMode ? '#EEF1F4' : '#181B1F';
+
+  const redrawAll = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, INTERNAL_RES, INTERNAL_RES);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = inkColor;
+
+    const drawStroke = (path: StrokePath) => {
+      if (path.length === 0) return;
+      if (path.length === 1) {
+        ctx.beginPath();
+        ctx.fillStyle = inkColor;
+        ctx.arc(path[0].x, path[0].y, brushWidth * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+
+      for (let i = 1; i < path.length; i++) {
+        const prev = path[i - 1];
+        const curr = path[i];
+        const dx = curr.x - prev.x;
+        const dy = curr.y - prev.y;
+        const dist = Math.hypot(dx, dy);
+        const dt = Math.max(1, curr.t - prev.t);
+        const velocity = dist / dt;
+        const pressure = Math.max(0.7, Math.min(1.18, 1.12 - velocity * 0.28));
+
+        ctx.beginPath();
+        ctx.lineWidth = brushWidth * pressure;
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(curr.x, curr.y);
+        ctx.stroke();
+      }
+    };
+
+    for (const s of strokesRef.current) {
+      drawStroke(s);
+    }
+    if (activeStrokeRef.current) {
+      drawStroke(activeStrokeRef.current);
+    }
+  }, [brushWidth, inkColor]);
+
+  useEffect(() => {
+    redrawAll();
+  }, [redrawAll]);
+
+  const handleClear = useCallback(() => {
+    strokesRef.current = [];
+    activeStrokeRef.current = null;
+    isDrawingRef.current = false;
+    setStrokeCount(0);
+    onStrokeChange?.(0);
+    redrawAll();
+  }, [onStrokeChange, redrawAll]);
+
+  const handleUndo = useCallback(() => {
+    if (strokesRef.current.length === 0) return;
+    strokesRef.current = strokesRef.current.slice(0, -1);
+    const next = strokesRef.current.length;
+    setStrokeCount(next);
+    onStrokeChange?.(next);
+    redrawAll();
+  }, [onStrokeChange, redrawAll]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getCanvas: () => canvasRef.current,
+      getStrokeCount: () => strokesRef.current.length,
+      clear: handleClear,
+      hasInk: () => strokesRef.current.length > 0,
+    }),
+    [handleClear]
+  );
+
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0, t: Date.now() };
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = INTERNAL_RES / Math.max(1, rect.width);
+    const scaleY = INTERNAL_RES / Math.max(1, rect.height);
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+      t: Date.now(),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    isDrawingRef.current = true;
+    const pt = getCanvasPoint(e);
+    activeStrokeRef.current = [pt];
+    redrawAll();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingRef.current || !activeStrokeRef.current) return;
+    const pt = getCanvasPoint(e);
+    activeStrokeRef.current.push(pt);
+    redrawAll();
+  };
+
+  const finalizeStroke = () => {
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    if (activeStrokeRef.current && activeStrokeRef.current.length > 0) {
+      strokesRef.current = [...strokesRef.current, activeStrokeRef.current];
+      const next = strokesRef.current.length;
+      setStrokeCount(next);
+      onStrokeChange?.(next);
+    }
+    activeStrokeRef.current = null;
+    redrawAll();
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div
+        className={`relative mx-auto w-full aspect-square select-none overflow-hidden rounded-lg border-2 border-[var(--grid-border)] bg-[var(--grid-paper)] shadow-xs ${
+          compact ? 'max-w-[280px]' : 'max-w-[400px]'
+        }`}
+      >
+        {/* Cross-leader grid (十字リーダー入り升目) */}
+        <svg
+          viewBox="0 0 100 100"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          aria-hidden="true"
+        >
+          <line
+            x1="50"
+            y1="0"
+            x2="50"
+            y2="100"
+            stroke={darkMode ? '#4B5563' : '#94A3B8'}
+            strokeWidth="0.45"
+            strokeDasharray="2.5 2"
+          />
+          <line
+            x1="0"
+            y1="50"
+            x2="100"
+            y2="50"
+            stroke={darkMode ? '#4B5563' : '#94A3B8'}
+            strokeWidth="0.45"
+            strokeDasharray="2.5 2"
+          />
+          {showDiagonals && (
+            <>
+              <line
+                x1="0"
+                y1="0"
+                x2="100"
+                y2="100"
+                stroke={darkMode ? '#374151' : '#CBD5E1'}
+                strokeWidth="0.35"
+                strokeDasharray="2 2.5"
+              />
+              <line
+                x1="100"
+                y1="0"
+                x2="0"
+                y2="100"
+                stroke={darkMode ? '#374151' : '#CBD5E1'}
+                strokeWidth="0.35"
+                strokeDasharray="2 2.5"
+              />
+            </>
+          )}
+        </svg>
+
+        {/* Watermark guide character in genuine Kyokashotai textbook font */}
+        {watermarkChar && watermarkOpacity > 0 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center font-kyokasho text-[var(--accent-ai)]"
+            style={{
+              opacity: watermarkOpacity,
+              fontSize: compact ? '196px' : '270px',
+              lineHeight: 1,
+            }}
+          >
+            {watermarkChar}
+          </div>
+        )}
+
+        {/* Drawing surface */}
+        <canvas
+          ref={canvasRef}
+          width={INTERNAL_RES}
+          height={INTERNAL_RES}
+          data-testid={compact ? 'search-kanji-canvas' : 'practice-kanji-canvas'}
+          aria-label={sizeLabel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finalizeStroke}
+          onPointerCancel={finalizeStroke}
+          onPointerLeave={finalizeStroke}
+          className="relative z-10 h-full w-full cursor-crosshair touch-none"
+        />
+      </div>
+
+      {/* Compact inline toolbar */}
+      <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+        <span className="tabular-nums">書いた画数 {strokeCount} 画</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={strokeCount === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            一手戻す
+          </button>
+          <button
+            type="button"
+            onClick={handleClear}
+            disabled={strokeCount === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            すべて消す
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

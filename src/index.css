@@ -1,0 +1,201 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  --font-display:
+    "UD Digi Kyokasho N-R", "UD Digi Kyokasho NK-R", "UD Digi Kyokasho NP-R",
+    "YuKyokasho", "YuKyokasho Yoko", "HGKyokashotai", "HGP教科書体",
+    "Klee One", "Hiragino Mincho ProN", serif;
+  --font-kyokasho:
+    "UD Digi Kyokasho N-R", "UD Digi Kyokasho NK-R", "UD Digi Kyokasho NP-R",
+    "YuKyokasho", "YuKyokasho Yoko", "HGKyokashotai", "HGP教科書体",
+    "Klee One", "Hiragino Mincho ProN", serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Semantic light/dark surface tokens + selectable background tones */
+:root,
+:root[data-tone="paper"] {
+  --bg-canvas: #f6f7f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef1f4;
+  --text-ink: #181b1f;
+  --text-muted: #525965;
+  --border-hairline: #d5dbe2;
+  --border-strong: #b6c0cc;
+  --accent-ai: #0f4c81;
+  --accent-ai-hover: #0b3a63;
+  --accent-ai-soft: #eaf1f7;
+  --accent-shu: #b43228;
+  --accent-shu-soft: #fbeceb;
+  --accent-tokiwa: #1b6b44;
+  --accent-tokiwa-soft: #e8f3ed;
+  --grid-border: #252a30;
+  --grid-paper: #ffffff;
+}
+
+:root[data-tone="kinari"] {
+  --bg-canvas: #f5f1e8;
+  --bg-surface: #fcfaf5;
+  --bg-subtle: #ebe5d8;
+}
+
+:root[data-tone="usuaoi"] {
+  --bg-canvas: #edf2f6;
+  --bg-surface: #f9fbfd;
+  --bg-subtle: #e1e9f0;
+}
+
+:root[data-tone="wakakusa"] {
+  --bg-canvas: #eef3ee;
+  --bg-surface: #fafcfa;
+  --bg-subtle: #e2ebe2;
+}
+
+:root[data-tone="sakura"] {
+  --bg-canvas: #f5f0f0;
+  --bg-surface: #fcfafa;
+  --bg-subtle: #eae1e2;
+}
+
+.dark,
+.dark[data-tone="paper"] {
+  --bg-canvas: #121519;
+  --bg-surface: #1b2026;
+  --bg-subtle: #242a33;
+  --text-ink: #eef1f4;
+  --text-muted: #a6b0bd;
+  --border-hairline: #2d3540;
+  --border-strong: #414c5b;
+  --accent-ai: #5aa3e0;
+  --accent-ai-hover: #7bb7ea;
+  --accent-ai-soft: #1a2d3f;
+  --accent-shu: #e87268;
+  --accent-shu-soft: #3a201f;
+  --accent-tokiwa: #4cb581;
+  --accent-tokiwa-soft: #183226;
+  --grid-border: #556171;
+  --grid-paper: #1e242b;
+}
+
+.dark[data-tone="kinari"] {
+  --bg-canvas: #181612;
+  --bg-surface: #221f1a;
+  --bg-subtle: #2d2922;
+}
+
+.dark[data-tone="usuaoi"] {
+  --bg-canvas: #10151c;
+  --bg-surface: #18202b;
+  --bg-subtle: #222c3a;
+}
+
+.dark[data-tone="wakakusa"] {
+  --bg-canvas: #111713;
+  --bg-surface: #19221c;
+  --bg-subtle: #233027;
+}
+
+.dark[data-tone="sakura"] {
+  --bg-canvas: #181213;
+  --bg-surface: #231a1c;
+  --bg-subtle: #2f2326;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--text-ink);
+    text-rendering: optimizeLegibility;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-ink);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline-color: var(--accent-ai);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-ai);
+    outline-offset: 2px;
+  }
+}
+
+.font-kyokasho {
+  font-family: var(--font-kyokasho);
+}
+
+/* Official-style Google Sign-In button */
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  -webkit-appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #747775;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: "Noto Sans JP", sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  height: 44px;
+  letter-spacing: 0.01em;
+  outline: none;
+  overflow: hidden;
+  padding: 0 18px;
+  position: relative;
+  text-align: center;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  vertical-align: middle;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f8f9fa;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.gsi-material-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.gsi-material-button-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

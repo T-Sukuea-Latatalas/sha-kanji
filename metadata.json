@@ -1,0 +1,6 @@
+{
+  "name": "写。",
+  "description": "漢字を、感じろ。十字リーダーの升目での書き練習、書き順閲覧、手書き認識と自己学習、四角号碼・手書き検索、四種の特訓、スプレッドシート連携による語彙管理を備えた漢字学習場。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,806 @@
+import React, { useRef, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  Download,
+  ExternalLink,
+  FilePlus2,
+  FolderOpen,
+  Lock,
+  LogOut,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { KanjiEntry, LearnedSample, PendingSheetAction, SheetMetadata } from '../types/kanji';
+import {
+  csvToEntries,
+  entriesToCsv,
+  extractSpreadsheetId,
+  hiraganaToKatakana,
+} from '../utils/kanjiLogic';
+import {
+  appendSheetEntry,
+  createVocabularySpreadsheet,
+  fetchSpreadsheetMetadata,
+  overwriteSheetEntries,
+  readSheetEntries,
+  SheetsApiError,
+} from '../utils/googleSheetsApi';
+import { isAdminUser } from '../utils/firebaseAuth';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { ConfirmDialog } from './ConfirmDialog';
+
+interface VocabManagerViewProps {
+  entries: KanjiEntry[];
+  onEntriesChange: (next: KanjiEntry[], label: string) => void;
+  onResetBuiltin: () => void;
+  learnedSamples: LearnedSample[];
+  onClearLearnedSamples: () => void;
+  user: User | null;
+  accessToken: string | null;
+  isSigningIn: boolean;
+  authNotice: string | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onTokenExpired: () => void;
+}
+
+export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
+  entries,
+  onEntriesChange,
+  onResetBuiltin,
+  learnedSamples,
+  onClearLearnedSamples,
+  user,
+  accessToken,
+  isSigningIn,
+  authNotice,
+  onSignIn,
+  onSignOut,
+  onTokenExpired,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [sheetUrlInput, setSheetUrlInput] = useState('');
+  const [newSheetTitle, setNewSheetTitle] = useState('写。 語彙一覧');
+  const [sheetMeta, setSheetMeta] = useState<SheetMetadata | null>(null);
+  const [selectedTab, setSelectedTab] = useState('');
+  const [liveSheetRows, setLiveSheetRows] = useState<KanjiEntry[]>([]);
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetMessage, setSheetMessage] = useState<string | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+
+  const [pendingAction, setPendingAction] = useState<PendingSheetAction | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const [newChapter, setNewChapter] = useState('1');
+  const [newChapterTitle] = useState('自然と思索');
+  const [newKanji, setNewKanji] = useState('');
+  const [newWord, setNewWord] = useState('');
+  const [newReading, setNewReading] = useState('');
+  const [newMeaning, setNewMeaning] = useState('');
+  const [newExample, setNewExample] = useState('');
+  const [newRadical, setNewRadical] = useState('');
+  const [newStrokes, setNewStrokes] = useState('');
+  const [newFourCorner, setNewFourCorner] = useState('');
+  const [localMessage, setLocalMessage] = useState<string | null>(null);
+
+  const isAdmin = isAdminUser(user);
+
+  // Strict Admin Gate: signed out
+  if (!user || !accessToken) {
+    return (
+      <div className="space-y-6">
+        <section className="border-b border-[var(--border-hairline)] pb-5">
+          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">
+            語彙管理
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+            この画面は管理者のみが開ける保護された管理領域です。
+          </p>
+        </section>
+
+        <section className="mx-auto max-w-lg rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]">
+            <Lock className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-lg font-semibold text-[var(--text-ink)]">
+            管理者確認が必要です
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+            Google スプレッドシートの編集・語彙の追加・学習記録の管理は、許可された管理者アカウントで接続した場合のみ利用できます。
+          </p>
+          {authNotice && (
+            <p className="mt-4 rounded-lg border border-[var(--accent-shu)]/40 bg-[var(--accent-shu-soft)] px-3.5 py-2.5 text-xs text-[var(--accent-shu)]">
+              {authNotice}
+            </p>
+          )}
+          <div className="mt-6 flex justify-center">
+            <GoogleSignInButton
+              onClick={onSignIn}
+              disabled={isSigningIn}
+              label="管理者アカウントで接続"
+            />
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // Strict Admin Gate: signed in as non-admin account
+  if (!isAdmin) {
+    return (
+      <div className="space-y-6">
+        <section className="border-b border-[var(--border-hairline)] pb-5">
+          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">
+            語彙管理
+          </h1>
+        </section>
+
+        <section className="mx-auto max-w-lg rounded-xl border border-[var(--accent-shu)]/40 bg-[var(--bg-surface)] p-8 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent-shu-soft)] text-[var(--accent-shu)]">
+            <ShieldAlert className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-lg font-semibold text-[var(--text-ink)]">
+            この画面を開く権限がありません
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+            現在の接続先（{user.email ?? '不明なアカウント'}）は管理者として登録されていません。管理者アカウントで入り直してください。
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              接続を切る
+            </button>
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="rounded-lg bg-[var(--accent-ai)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)] whitespace-nowrap"
+            >
+              別の利用者で入り直す
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // Verified Admin Area
+  const handleSheetErr = (err: unknown) => {
+    if (err instanceof SheetsApiError) {
+      setSheetError(err.message);
+      if (err.status === 401 || err.status === 403) {
+        onTokenExpired();
+      }
+    } else if (err instanceof Error) {
+      setSheetError(err.message);
+    } else {
+      setSheetError('Google スプレッドシートの操作に失敗しました。');
+    }
+  };
+
+  const handleLoadSpreadsheet = async (overrideId?: string) => {
+    const id = overrideId ?? extractSpreadsheetId(sheetUrlInput);
+    if (!id) {
+      setSheetError('正しい Google スプレッドシートのURLまたは識別子を入力してください。');
+      return;
+    }
+
+    setSheetBusy(true);
+    setSheetError(null);
+    setSheetMessage(null);
+    try {
+      const meta = await fetchSpreadsheetMetadata(id, accessToken);
+      setSheetMeta(meta);
+      const firstTab = meta.sheets[0]?.title ?? '';
+      setSelectedTab(firstTab);
+      if (firstTab) {
+        const res = await readSheetEntries(meta.spreadsheetId, firstTab, accessToken);
+        setLiveSheetRows(res.entries);
+        setSheetMessage(
+          `「${meta.title}」（${firstTab}）から ${res.entries.length} 件の語彙を読み込みました。`
+        );
+      } else {
+        setLiveSheetRows([]);
+      }
+    } catch (err) {
+      handleSheetErr(err);
+    } finally {
+      setSheetBusy(false);
+    }
+  };
+
+  const handleChangeTab = async (tabTitle: string) => {
+    if (!sheetMeta) return;
+    setSelectedTab(tabTitle);
+    setSheetBusy(true);
+    setSheetError(null);
+    setSheetMessage(null);
+    try {
+      const res = await readSheetEntries(sheetMeta.spreadsheetId, tabTitle, accessToken);
+      setLiveSheetRows(res.entries);
+      setSheetMessage(`「${tabTitle}」から ${res.entries.length} 件を読み込みました。`);
+    } catch (err) {
+      handleSheetErr(err);
+    } finally {
+      setSheetBusy(false);
+    }
+  };
+
+  const handleCreateSpreadsheet = async () => {
+    const title = newSheetTitle.trim() || '写。 語彙一覧';
+    setSheetBusy(true);
+    setSheetError(null);
+    setSheetMessage(null);
+    try {
+      const meta = await createVocabularySpreadsheet(title, entries, accessToken);
+      setSheetMeta(meta);
+      const tabName = meta.sheets[0]?.title ?? '語彙一覧';
+      setSelectedTab(tabName);
+      setLiveSheetRows(entries);
+      setSheetUrlInput(
+        `https://docs.google.com/spreadsheets/d/${meta.spreadsheetId}/edit`
+      );
+      setSheetMessage(
+        `新しい表「${meta.title}」を作成し、現在の語彙 ${entries.length} 件を書き込みました。`
+      );
+    } catch (err) {
+      handleSheetErr(err);
+    } finally {
+      setSheetBusy(false);
+    }
+  };
+
+  const requestOverwriteSheet = () => {
+    if (!sheetMeta || !selectedTab) return;
+    setPendingAction({
+      kind: 'overwrite',
+      title: '表の内容を上書きしますか？',
+      description: `Google スプレッドシート「${sheetMeta.title}」のタブ「${selectedTab}」の内容を、現在の学習語彙 ${entries.length} 件で置き換えます。\n\n元の内容は上書きされます。`,
+      affectedCount: entries.length,
+      onConfirm: async () => {
+        await overwriteSheetEntries(
+          sheetMeta.spreadsheetId,
+          selectedTab,
+          entries,
+          accessToken
+        );
+        setLiveSheetRows(entries);
+        setSheetMessage(
+          `「${sheetMeta.title}」（${selectedTab}）を ${entries.length} 件で更新しました。`
+        );
+      },
+    });
+  };
+
+  const handleApplySheetToApp = () => {
+    if (liveSheetRows.length === 0) return;
+    onEntriesChange(
+      liveSheetRows,
+      `Google スプレッドシート（${sheetMeta?.title ?? ''}）`
+    );
+    setSheetMessage(
+      `読み込んだ ${liveSheetRows.length} 件を「写。」の学習語彙に反映しました。`
+    );
+  };
+
+  const executePendingAction = async () => {
+    if (!pendingAction) return;
+    setConfirmBusy(true);
+    setSheetError(null);
+    try {
+      await pendingAction.onConfirm();
+      setPendingAction(null);
+    } catch (err) {
+      setPendingAction(null);
+      handleSheetErr(err);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const handleAddEntry = (e: React.FormEvent) => {
+    e.preventDefault();
+    const k = newKanji.trim();
+    const w = newWord.trim();
+    const r = newReading.trim();
+    if (!k && !w) return;
+
+    const entry: KanjiEntry = {
+      id: `custom-${Date.now()}`,
+      chapter: Math.max(1, parseInt(newChapter, 10) || 1),
+      chapterTitle: newChapterTitle,
+      kanji: k ? k[0] : w[0],
+      word: w || k,
+      reading: r || w || k,
+      katakana: hiraganaToKatakana(r || w || k),
+      meaning: newMeaning.trim() || '追加した語彙',
+      example: newExample.trim() || `${w || k}を使った例文です。`,
+      radical: newRadical.trim() || '一',
+      radicalName: newRadical.trim() || '未指定',
+      radicalStrokes: 1,
+      strokes: Math.max(1, parseInt(newStrokes, 10) || 1),
+      fourCorner: newFourCorner.trim().replace(/[^0-9]/g, '') || '00000',
+      onYomi: r ? [hiraganaToKatakana(r)] : [],
+      kunYomi: [],
+      source: 'custom',
+    };
+
+    const next = [...entries, entry];
+    onEntriesChange(next, '手元の語彙一覧');
+    setLocalMessage(`「${entry.word}」を学習語彙に追加しました。`);
+
+    if (sheetMeta && selectedTab) {
+      setPendingAction({
+        kind: 'append',
+        title: 'スプレッドシートにも追記しますか？',
+        description: `「${sheetMeta.title}」（${selectedTab}）の末尾に「${entry.word}（${entry.reading}）」を追加します。`,
+        affectedCount: 1,
+        onConfirm: async () => {
+          await appendSheetEntry(
+            sheetMeta.spreadsheetId,
+            selectedTab,
+            entry,
+            accessToken
+          );
+          setLiveSheetRows((prev) => [...prev, entry]);
+          setSheetMessage(`「${entry.word}」をスプレッドシートに追記しました。`);
+        },
+      });
+    }
+
+    setNewKanji('');
+    setNewWord('');
+    setNewReading('');
+    setNewMeaning('');
+    setNewExample('');
+    setNewRadical('');
+    setNewStrokes('');
+    setNewFourCorner('');
+  };
+
+  const handleExportCsv = () => {
+    const csv = '\uFEFF' + entriesToCsv(entries);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'sha_kanji_vocab.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const parsed = csvToEntries(text);
+    if (parsed.length === 0) {
+      setLocalMessage('有効な語彙行が見つかりませんでした。見出し列をご確認ください。');
+    } else {
+      onEntriesChange(parsed, `CSV (${file.name})`);
+      setLocalMessage(`CSVから ${parsed.length} 件の語彙を取り込みました。`);
+    }
+    e.target.value = '';
+  };
+
+  const requestClearLearned = () => {
+    setPendingAction({
+      kind: 'delete',
+      title: '手書きの学習記録をすべて消去しますか？',
+      description: `現在記録されている ${learnedSamples.length} 件の書き癖データを消去します。この操作は取り消せません。`,
+      affectedCount: learnedSamples.length,
+      onConfirm: async () => {
+        onClearLearnedSamples();
+        setLocalMessage('手書きの学習記録をすべて消去しました。');
+      },
+    });
+  };
+
+  return (
+    <div className="space-y-8">
+      <section className="flex flex-col justify-between gap-4 border-b border-[var(--border-hairline)] pb-5 md:flex-row md:items-end">
+        <div>
+          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">
+            語彙管理（管理者専用）
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+            管理者：{user.email} · Google スプレッドシートや CSV で学習語彙を一元管理できます。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap self-start md:self-auto"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          接続を切る
+        </button>
+      </section>
+
+      {/* Google Sheets Live Integration Block */}
+      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-[var(--text-ink)]">
+              Google スプレッドシート連携
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+              利用者の許可のもとで、表の作成・読み込み・更新・追記を行います。接続鍵は保存せず、この画面内でのみ一時保持します。
+            </p>
+          </div>
+          {sheetMeta && (
+            <a
+              href={`https://docs.google.com/spreadsheets/d/${sheetMeta.spreadsheetId}/edit`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-ai)] hover:underline"
+            >
+              表を開く
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+
+        {sheetError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--accent-shu)]/40 bg-[var(--accent-shu-soft)] px-4 py-3 text-xs text-[var(--accent-shu)]"
+          >
+            <span>{sheetError}</span>
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="font-medium underline whitespace-nowrap"
+            >
+              再接続する
+            </button>
+          </div>
+        )}
+
+        {sheetMessage && (
+          <div
+            role="status"
+            className="rounded-lg border border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] px-4 py-3 text-xs text-[var(--accent-tokiwa)]"
+          >
+            {sheetMessage}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-3">
+            <div className="text-xs font-semibold text-[var(--text-ink)]">
+              既存の表を読み込む
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={sheetUrlInput}
+                onChange={(e) => setSheetUrlInput(e.target.value)}
+                placeholder="表の URL または識別子を貼り付け"
+                aria-label="Google スプレッドシートのURLまたは識別子"
+                className="flex-1 min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-ink)]"
+              />
+              <button
+                type="button"
+                disabled={sheetBusy || !sheetUrlInput.trim()}
+                onClick={() => handleLoadSpreadsheet()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-ai)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)] disabled:opacity-40 whitespace-nowrap"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                読み込む
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-3">
+            <div className="text-xs font-semibold text-[var(--text-ink)]">
+              新しい語彙表を作成する
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newSheetTitle}
+                onChange={(e) => setNewSheetTitle(e.target.value)}
+                placeholder="表の題名"
+                aria-label="新しい表の題名"
+                className="flex-1 min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-ink)]"
+              />
+              <button
+                type="button"
+                disabled={sheetBusy}
+                onClick={handleCreateSpreadsheet}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-tokiwa)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                新規作成
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {sheetMeta && (
+          <div className="space-y-4 border-t border-[var(--border-hairline)] pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm font-semibold text-[var(--text-ink)]">
+                  {sheetMeta.title}
+                </span>
+                <select
+                  value={selectedTab}
+                  onChange={(e) => handleChangeTab(e.target.value)}
+                  aria-label="シートの選択"
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-ink)]"
+                >
+                  {sheetMeta.sheets.map((s) => (
+                    <option key={s.sheetId} value={s.title}>
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={sheetBusy}
+                  onClick={() => handleChangeTab(selectedTab)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  再読込
+                </button>
+                <button
+                  type="button"
+                  disabled={sheetBusy || liveSheetRows.length === 0}
+                  onClick={handleApplySheetToApp}
+                  className="rounded-lg bg-[var(--accent-ai)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)] disabled:opacity-40 whitespace-nowrap"
+                >
+                  学び場に反映（{liveSheetRows.length}件）
+                </button>
+                <button
+                  type="button"
+                  disabled={sheetBusy}
+                  onClick={requestOverwriteSheet}
+                  className="rounded-lg border border-[var(--accent-shu)]/50 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--accent-shu)] hover:bg-[var(--accent-shu-soft)] disabled:opacity-40 whitespace-nowrap"
+                >
+                  表を現在の語彙で上書き
+                </button>
+              </div>
+            </div>
+
+            {liveSheetRows.length > 0 ? (
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-[var(--bg-canvas)] text-[var(--text-muted)]">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">章</th>
+                      <th className="px-3 py-2 font-medium">漢字</th>
+                      <th className="px-3 py-2 font-medium">熟語</th>
+                      <th className="px-3 py-2 font-medium">読み</th>
+                      <th className="px-3 py-2 font-medium">例文</th>
+                      <th className="px-3 py-2 font-medium">四角号碼</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                    {liveSheetRows.slice(0, 12).map((row) => (
+                      <tr key={row.id}>
+                        <td className="px-3 py-2 tabular-nums">{row.chapter}</td>
+                        <td className="px-3 py-2 font-kyokasho text-base">{row.kanji}</td>
+                        <td className="px-3 py-2 font-medium">{row.word}</td>
+                        <td className="px-3 py-2 text-[var(--text-muted)]">{row.reading}</td>
+                        <td className="px-3 py-2 max-w-[280px] truncate text-[var(--text-muted)]">
+                          {row.example}
+                        </td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-[var(--text-muted)]">
+                          {row.fourCorner}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+                このシートには有効な語彙行がまだありません。
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Local CSV & Manual Entry */}
+      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-[var(--text-ink)]">
+              手元の表計算（CSV）と語彙追加
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              現在の学習語彙 {entries.length} 語 · 列の順：章・章題・漢字・熟語・読み・意味・例文・部首・部首名・総画・四角号碼・備考
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={handleImportCsv}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              CSV 読み込み
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              CSV 書き出し
+            </button>
+            <button
+              type="button"
+              onClick={onResetBuiltin}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              標準の語彙へ戻す
+            </button>
+          </div>
+        </div>
+
+        {localMessage && (
+          <div
+            role="status"
+            className="rounded-lg border border-[var(--accent-tokiwa)]/40 bg-[var(--accent-tokiwa-soft)] px-4 py-2.5 text-xs text-[var(--accent-tokiwa)]"
+          >
+            {localMessage}
+          </div>
+        )}
+
+        <form onSubmit={handleAddEntry} className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] pt-5 sm:grid-cols-2 lg:grid-cols-4">
+          <input
+            type="text"
+            value={newKanji}
+            onChange={(e) => setNewKanji(e.target.value)}
+            placeholder="対象漢字（例：写）"
+            aria-label="対象漢字"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+          />
+          <input
+            type="text"
+            value={newWord}
+            onChange={(e) => setNewWord(e.target.value)}
+            placeholder="熟語（例：写実）"
+            aria-label="熟語"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+          />
+          <input
+            type="text"
+            value={newReading}
+            onChange={(e) => setNewReading(e.target.value)}
+            placeholder="読み（例：しゃじつ）"
+            aria-label="読み"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+          />
+          <input
+            type="text"
+            value={newExample}
+            onChange={(e) => setNewExample(e.target.value)}
+            placeholder="例文（熟語を含む文）"
+            aria-label="例文"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+          />
+          <input
+            type="text"
+            value={newMeaning}
+            onChange={(e) => setNewMeaning(e.target.value)}
+            placeholder="意味"
+            aria-label="意味"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+          />
+          <div className="grid min-w-0 grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={newRadical}
+              onChange={(e) => setNewRadical(e.target.value)}
+              placeholder="部首"
+              aria-label="部首"
+              className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-ink)]"
+            />
+            <input
+              type="number"
+              min={1}
+              value={newStrokes}
+              onChange={(e) => setNewStrokes(e.target.value)}
+              placeholder="総画"
+              aria-label="総画"
+              className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
+            />
+          </div>
+          <input
+            type="text"
+            maxLength={5}
+            value={newFourCorner}
+            onChange={(e) => setNewFourCorner(e.target.value.replace(/[^0-9]/g, ''))}
+            placeholder="四角号碼（5桁）"
+            aria-label="四角号碼"
+            className="w-full min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
+          />
+          <div className="flex min-w-0 gap-2">
+            <input
+              type="number"
+              min={1}
+              value={newChapter}
+              onChange={(e) => setNewChapter(e.target.value)}
+              placeholder="章"
+              aria-label="章"
+              className="w-16 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-sm tabular-nums text-[var(--text-ink)]"
+            />
+            <button
+              type="submit"
+              disabled={!newKanji.trim() && !newWord.trim()}
+              className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-ai)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-ai-hover)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4 shrink-0" />
+              追加する
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--text-ink)]">
+            手書き認識の学習記録
+          </h2>
+          <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
+            この端末に記憶されている書き癖データ：{learnedSamples.length} 件
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={learnedSamples.length === 0}
+          onClick={requestClearLearned}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-shu)]/50 bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--accent-shu)] hover:bg-[var(--accent-shu-soft)] disabled:opacity-40 whitespace-nowrap"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          学習記録を消去
+        </button>
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        title={pendingAction?.title ?? ''}
+        description={pendingAction?.description ?? ''}
+        danger={pendingAction?.kind === 'overwrite' || pendingAction?.kind === 'delete'}
+        busy={confirmBusy}
+        confirmLabel={
+          pendingAction?.kind === 'delete'
+            ? '消去する'
+            : pendingAction?.kind === 'overwrite'
+              ? '上書きする'
+              : '追記する'
+        }
+        onConfirm={executePendingAction}
+        onCancel={() => {
+          if (!confirmBusy) setPendingAction(null);
+        }}
+      />
+    </div>
+  );
+};

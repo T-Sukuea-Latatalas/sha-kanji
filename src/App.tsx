@@ -1,0 +1,477 @@
+import React, { useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  Home,
+  ListOrdered,
+  Lock,
+  Menu,
+  Moon,
+  PenTool,
+  Search,
+  Settings,
+  Sun,
+  Target,
+  X,
+} from 'lucide-react';
+import { KANJI_CATALOG } from './data/kanjiCatalog';
+import {
+  AppSettings,
+  DailyStudyRecord,
+  KanjiEntry,
+  LearnedSample,
+  NavTab,
+  TrainingMode,
+} from './types/kanji';
+import {
+  clearLearnedSamples,
+  loadLearnedSamples,
+} from './utils/handwritingEngine';
+import {
+  clearAccessToken,
+  googleLogout,
+  googleSignIn,
+  initAuth,
+  isAdminUser,
+} from './utils/firebaseAuth';
+import {
+  applyStudyEvent,
+  loadSettings,
+  loadStudyLogs,
+  saveSettings,
+  saveStudyLogs,
+} from './utils/studyStats';
+import { HomeView } from './components/HomeView';
+import { PracticeView } from './components/PracticeView';
+import { IndexView } from './components/IndexView';
+import { SearchView } from './components/SearchView';
+import { TrainingView } from './components/TrainingView';
+import { SettingsView } from './components/SettingsView';
+import { VocabManagerView } from './components/VocabManagerView';
+
+const VOCAB_STORAGE_KEY = 'sha_active_vocab_v1';
+
+const MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+  { id: 'home', label: 'ホーム', icon: Home },
+  { id: 'practice', label: '学び場', icon: PenTool },
+  { id: 'index', label: '索引', icon: ListOrdered },
+  { id: 'training', label: '特訓', icon: Target },
+  { id: 'search', label: '検索', icon: Search },
+];
+
+function loadSavedVocab(): KanjiEntry[] {
+  try {
+    const raw = window.localStorage.getItem(VOCAB_STORAGE_KEY);
+    if (!raw) return KANJI_CATALOG;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return KANJI_CATALOG;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Quick-launch navigation context
+  const [trainingPresetMode, setTrainingPresetMode] = useState<TrainingMode | undefined>(undefined);
+  const [searchOpenDraw, setSearchOpenDraw] = useState(false);
+
+  const [entries, setEntries] = useState<KanjiEntry[]>(() => loadSavedVocab());
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    const initial = loadSavedVocab();
+    return initial[0]?.id ?? KANJI_CATALOG[0].id;
+  });
+  const [learnedSamples, setLearnedSamples] = useState<LearnedSample[]>(() =>
+    loadLearnedSamples()
+  );
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [studyLogs, setStudyLogs] = useState<Record<string, DailyStudyRecord>>(() =>
+    loadStudyLogs()
+  );
+
+  // Firebase Auth / Admin Google Sheets state (access token held strictly in memory)
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const isDark = settings.themeMode === 'dark';
+  const isLeftHanded = settings.handedness === 'left';
+  const isAdmin = isAdminUser(user);
+
+  // Apply light/dark class and paper tone attribute onto <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    root.setAttribute('data-tone', settings.backgroundTone);
+    saveSettings(settings);
+  }, [settings, isDark]);
+
+  useEffect(() => {
+    const unsub = initAuth(
+      (signedInUser, token) => {
+        setUser(signedInUser);
+        setAccessToken(token);
+      },
+      () => {
+        setUser(null);
+        setAccessToken(null);
+      }
+    );
+    return unsub;
+  }, []);
+
+  const selectedEntry =
+    entries.find((e) => e.id === selectedId) ?? entries[0] ?? KANJI_CATALOG[0];
+
+  const handleRecordStudyEvent = (
+    event: 'practice' | 'training_correct' | 'training_wrong' | 'learned'
+  ) => {
+    setStudyLogs((prev) => {
+      const next = applyStudyEvent(prev, event);
+      saveStudyLogs(next);
+      return next;
+    });
+  };
+
+  const handleEntriesChange = (next: KanjiEntry[]) => {
+    setEntries(next);
+    if (next.length > 0 && !next.some((e) => e.id === selectedId)) {
+      setSelectedId(next[0].id);
+    }
+    try {
+      window.localStorage.setItem(VOCAB_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota
+    }
+  };
+
+  const handleResetBuiltin = () => {
+    setEntries(KANJI_CATALOG);
+    setSelectedId(KANJI_CATALOG[0].id);
+    try {
+      window.localStorage.removeItem(VOCAB_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearLearned = () => {
+    clearLearnedSamples();
+    setLearnedSamples([]);
+  };
+
+  const handleNavigate = (
+    tab: NavTab,
+    options?: { trainingMode?: TrainingMode; openDrawSearch?: boolean }
+  ) => {
+    if (tab === 'training') {
+      setTrainingPresetMode(options?.trainingMode);
+    }
+    if (tab === 'search') {
+      setSearchOpenDraw(Boolean(options?.openDrawSearch));
+    }
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePickEntry = (entry: KanjiEntry) => {
+    setSelectedId(entry.id);
+    handleNavigate('practice');
+  };
+
+  const handleToggleThemeQuick = () => {
+    setSettings((prev) => ({
+      ...prev,
+      themeMode: prev.themeMode === 'dark' ? 'light' : 'dark',
+    }));
+  };
+
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleSignIn();
+      setUser(result.user);
+      setAccessToken(result.accessToken);
+    } catch {
+      setAuthNotice(
+        '接続が取り消されたか、小窓が遮られました。許可を確認してもう一度お試しください。'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await googleLogout();
+    setUser(null);
+    setAccessToken(null);
+  };
+
+  const handleTokenExpired = () => {
+    clearAccessToken();
+    setAccessToken(null);
+  };
+
+  const sidebarBorderClass = isLeftHanded ? 'border-l' : 'border-r';
+
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col justify-between p-4">
+      <div className="space-y-6">
+        {/* Brand */}
+        <button
+          type="button"
+          onClick={() => handleNavigate('home')}
+          className="block w-full rounded-lg px-2 py-1 text-left transition-opacity hover:opacity-85"
+        >
+          <div className="font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] leading-none">
+            写。
+          </div>
+          <div className="mt-1.5 text-xs text-[var(--text-muted)]">
+            漢字を、感じろ。
+          </div>
+        </button>
+
+        {/* User Profile Summary */}
+        <div className="border-y border-[var(--border-hairline)] px-2 py-3">
+          <div className="text-[11px] text-[var(--text-muted)] truncate">
+            {settings.epithet || '学習者'}
+          </div>
+          <div className="mt-0.5 font-kyokasho text-sm font-semibold text-[var(--text-ink)] truncate">
+            {settings.userName || '書生'}
+          </div>
+        </div>
+
+        {/* Main Navigation */}
+        <nav aria-label="主な移動先" className="space-y-1">
+          {MAIN_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Bottom Utilities */}
+      <div className="space-y-1 border-t border-[var(--border-hairline)] pt-4">
+        <button
+          type="button"
+          onClick={() => handleNavigate('settings')}
+          className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+            activeTab === 'settings'
+              ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+              : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+          }`}
+        >
+          <Settings className="h-4 w-4 shrink-0" />
+          <span>設定</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleNavigate('vocab')}
+          className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+            activeTab === 'vocab'
+              ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+              : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-3">
+            <Lock className="h-4 w-4 shrink-0" />
+            <span>語彙管理</span>
+          </span>
+          <span className="text-[10px] text-[var(--text-muted)]">
+            {isAdmin && accessToken ? '管理者' : '鍵'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleThemeQuick}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] whitespace-nowrap"
+        >
+          {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
+          <span>{isDark ? 'ライトモードにする' : 'ダークモードにする'}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-ink)]">
+      {/* Mobile Compact Header */}
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-4 backdrop-blur-xs lg:hidden">
+        {isLeftHanded ? (
+          <>
+            <span className="font-kyokasho text-xl font-semibold text-[var(--text-ink)]">
+              写。
+            </span>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label="移動先を開く"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-ink)]"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label="移動先を開く"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-ink)]"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+            <span className="font-kyokasho text-xl font-semibold text-[var(--text-ink)]">
+              写。
+            </span>
+          </>
+        )}
+      </header>
+
+      {/* Mobile Slide-Over Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <div
+            className="absolute inset-0 bg-black/40"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside
+            className={`absolute inset-y-0 w-64 bg-[var(--bg-surface)] shadow-xl ${
+              isLeftHanded ? 'right-0' : 'left-0'
+            }`}
+          >
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      )}
+
+      {/* Desktop Sidebar + Main Layout (Flips cleanly for Left/Right handedness) */}
+      <div
+        className={`flex min-h-screen w-full ${
+          isLeftHanded ? 'lg:flex-row-reverse' : 'lg:flex-row'
+        }`}
+      >
+        <aside
+          className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 border-[var(--border-hairline)] bg-[var(--bg-surface)] ${sidebarBorderClass}`}
+        >
+          {renderSidebarContent()}
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-10">
+            {activeTab === 'home' && (
+              <HomeView
+                settings={settings}
+                entries={entries}
+                selectedEntry={selectedEntry}
+                studyLogs={studyLogs}
+                learnedTotal={learnedSamples.length}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeTab === 'practice' && (
+              <PracticeView
+                entries={entries}
+                selectedEntry={selectedEntry}
+                onSelectEntry={(e) => setSelectedId(e.id)}
+                learnedSamples={learnedSamples}
+                onLearnedSamplesChange={setLearnedSamples}
+                handedness={settings.handedness}
+                darkMode={isDark}
+                onRecordStudyEvent={handleRecordStudyEvent}
+              />
+            )}
+
+            {activeTab === 'index' && (
+              <IndexView entries={entries} onPickEntry={handlePickEntry} />
+            )}
+
+            {activeTab === 'training' && (
+              <TrainingView
+                entries={entries}
+                learnedSamples={learnedSamples}
+                onOpenInPractice={handlePickEntry}
+                darkMode={isDark}
+                initialMode={trainingPresetMode}
+                onRecordStudyEvent={handleRecordStudyEvent}
+              />
+            )}
+
+            {activeTab === 'search' && (
+              <SearchView
+                entries={entries}
+                learnedSamples={learnedSamples}
+                onPickEntry={handlePickEntry}
+                handedness={settings.handedness}
+                darkMode={isDark}
+                initialOpenDraw={searchOpenDraw}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsView settings={settings} onChange={setSettings} />
+            )}
+
+            {activeTab === 'vocab' && (
+              <VocabManagerView
+                entries={entries}
+                onEntriesChange={handleEntriesChange}
+                onResetBuiltin={handleResetBuiltin}
+                learnedSamples={learnedSamples}
+                onClearLearnedSamples={handleClearLearned}
+                user={user}
+                accessToken={accessToken}
+                isSigningIn={isSigningIn}
+                authNotice={authNotice}
+                onSignIn={handleGoogleSignIn}
+                onSignOut={handleGoogleSignOut}
+                onTokenExpired={handleTokenExpired}
+              />
+            )}
+          </main>
+
+          <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:px-6 lg:px-10">
+              <span className="font-kyokasho text-sm font-semibold text-[var(--text-ink)]">
+                写。　漢字を、感じろ。
+              </span>
+              <span className="tabular-nums">
+                収録語彙 {entries.length} 語 · 手書き学習記録 {learnedSamples.length} 件
+              </span>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </div>
+  );
+}
