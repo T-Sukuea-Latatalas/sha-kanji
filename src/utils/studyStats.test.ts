@@ -6,6 +6,7 @@ import {
   getLast7DaysSummary,
   getLocalDateKey,
   getStudyStreakDays,
+  validateUserName,
 } from './studyStats';
 
 test('getLocalDateKey formats YYYY-MM-DD cleanly', () => {
@@ -60,3 +61,10 @@ test('buildDailyQuests marks quests completed when targets reached', () => {
   assert.equal(quests[1].completed, false);
   assert.equal(quests[2].completed, true);
 });
+
+test('validateUserName trims valid names and rejects empty or oversized input', () => {
+  assert.equal(validateUserName('   ').valid, false);
+  assert.deepEqual(validateUserName(' 墨客 '), { valid: true, value: '墨客' });
+  assert.equal(validateUserName('あ'.repeat(25)).valid, false);
+});
+

@@ -3,10 +3,13 @@ import {
   BackgroundTone,
   DailyQuest,
   DailyStudyRecord,
+  UserProfileRecord,
 } from '../types/kanji';
 
 export const SETTINGS_STORAGE_KEY = 'sha_app_settings_v1';
 export const STUDY_LOG_STORAGE_KEY = 'sha_study_log_v1';
+export const USER_PROFILE_REGISTRY_KEY = 'sha_user_profiles_v1';
+export const SIDEBAR_OPEN_STORAGE_KEY = 'sha_sidebar_open_v1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   userName: '書生',
@@ -233,3 +236,75 @@ export function saveStudyLogs(logs: Record<string, DailyStudyRecord>): void {
     // ignore storage errors
   }
 }
+
+export function validateUserName(raw: string): { valid: boolean; value: string; error?: string } {
+  const cleaned = raw.trim();
+  if (!cleaned) {
+    return { valid: false, value: '', error: 'ユーザー名を入力してください。' };
+  }
+  if (Array.from(cleaned).length > 24) {
+    return { valid: false, value: cleaned.slice(0, 24), error: 'ユーザー名は24文字以内で入力してください。' };
+  }
+  return { valid: true, value: cleaned };
+}
+
+export function getRegisteredProfile(uid: string): UserProfileRecord | null {
+  if (!uid) return null;
+  try {
+    const raw = window.localStorage.getItem(USER_PROFILE_REGISTRY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const entry = parsed?.[uid];
+    if (entry && typeof entry.userName === 'string' && entry.userName.trim()) {
+      return {
+        userName: entry.userName.trim().slice(0, 24),
+        epithet: typeof entry.epithet === 'string' ? entry.epithet.trim().slice(0, 24) : '',
+        registeredAt: typeof entry.registeredAt === 'number' ? entry.registeredAt : 0,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveRegisteredProfile(
+  uid: string,
+  userName: string,
+  epithet: string
+): UserProfileRecord {
+  const record: UserProfileRecord = {
+    userName: userName.trim().slice(0, 24),
+    epithet: epithet.trim().slice(0, 24),
+    registeredAt: Date.now(),
+  };
+  if (!uid) return record;
+  try {
+    const raw = window.localStorage.getItem(USER_PROFILE_REGISTRY_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next = parsed && typeof parsed === 'object' ? { ...parsed, [uid]: record } : { [uid]: record };
+    window.localStorage.setItem(USER_PROFILE_REGISTRY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return record;
+}
+
+export function loadSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_OPEN_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function saveSidebarOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_OPEN_STORAGE_KEY, open ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+

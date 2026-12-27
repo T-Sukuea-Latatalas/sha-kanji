@@ -4,8 +4,13 @@ import {
   Home,
   ListOrdered,
   Lock,
+  LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   PenTool,
   Search,
   Settings,
@@ -28,6 +33,7 @@ import {
 } from './utils/handwritingEngine';
 import {
   clearAccessToken,
+  googleBasicSignIn,
   googleLogout,
   googleSignIn,
   initAuth,
@@ -35,11 +41,16 @@ import {
 } from './utils/firebaseAuth';
 import {
   applyStudyEvent,
+  getRegisteredProfile,
   loadSettings,
+  loadSidebarOpen,
   loadStudyLogs,
+  saveRegisteredProfile,
   saveSettings,
+  saveSidebarOpen,
   saveStudyLogs,
 } from './utils/studyStats';
+import { OnboardingGate } from './components/OnboardingGate';
 import { HomeView } from './components/HomeView';
 import { PracticeView } from './components/PracticeView';
 import { IndexView } from './components/IndexView';
@@ -75,6 +86,7 @@ function loadSavedVocab(): KanjiEntry[] {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => loadSidebarOpen());
 
   // Quick-launch navigation context
   const [trainingPresetMode, setTrainingPresetMode] = useState<TrainingMode | undefined>(undefined);
@@ -93,8 +105,10 @@ export default function App() {
     loadStudyLogs()
   );
 
-  // Firebase Auth / Admin Google Sheets state (access token held strictly in memory)
+  // Firebase Auth & per-uid onboarding registration state
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [profileRegistered, setProfileRegistered] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -115,22 +129,45 @@ export default function App() {
     saveSettings(settings);
   }, [settings, isDark]);
 
+  // Persist sidebar open/closed preference
   useEffect(() => {
-    const unsub = initAuth(
-      (signedInUser, token) => {
-        setUser(signedInUser);
-        setAccessToken(token);
-      },
-      () => {
-        setUser(null);
-        setAccessToken(null);
+    saveSidebarOpen(sidebarOpen);
+  }, [sidebarOpen]);
+
+  // Subscribe to Firebase Auth session (persists user login across reloads)
+  useEffect(() => {
+    const unsub = initAuth((signedInUser, sheetsToken) => {
+      setUser(signedInUser);
+      setAccessToken(sheetsToken);
+      if (signedInUser) {
+        const reg = getRegisteredProfile(signedInUser.uid);
+        if (reg) {
+          setProfileRegistered(true);
+          setSettings((prev) => ({
+            ...prev,
+            userName: reg.userName,
+            epithet: reg.epithet || prev.epithet,
+          }));
+        } else {
+          setProfileRegistered(false);
+        }
+      } else {
+        setProfileRegistered(false);
       }
-    );
+      setAuthReady(true);
+    });
     return unsub;
   }, []);
 
   const selectedEntry =
     entries.find((e) => e.id === selectedId) ?? entries[0] ?? KANJI_CATALOG[0];
+
+  const handleSettingsChange = (next: AppSettings) => {
+    setSettings(next);
+    if (user && profileRegistered && next.userName.trim()) {
+      saveRegisteredProfile(user.uid, next.userName, next.epithet);
+    }
+  };
 
   const handleRecordStudyEvent = (
     event: 'practice' | 'training_correct' | 'training_wrong' | 'learned'
@@ -190,22 +227,70 @@ export default function App() {
   };
 
   const handleToggleThemeQuick = () => {
-    setSettings((prev) => ({
-      ...prev,
-      themeMode: prev.themeMode === 'dark' ? 'light' : 'dark',
-    }));
+    handleSettingsChange({
+      ...settings,
+      themeMode: settings.themeMode === 'dark' ? 'light' : 'dark',
+    });
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleBasicGoogleLogin = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const res = await googleBasicSignIn();
+      setUser(res.user);
+      const reg = getRegisteredProfile(res.user.uid);
+      if (reg) {
+        setProfileRegistered(true);
+        setSettings((prev) => ({
+          ...prev,
+          userName: reg.userName,
+          epithet: reg.epithet || prev.epithet,
+        }));
+      } else {
+        setProfileRegistered(false);
+      }
+    } catch {
+      setAuthNotice(
+        'ログインが取り消されたか、小窓が遮られました。許可を確認してもう一度お試しください。'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleRegisterProfile = (userName: string, epithet: string) => {
+    if (!user) return;
+    const saved = saveRegisteredProfile(user.uid, userName, epithet);
+    setSettings((prev) => ({
+      ...prev,
+      userName: saved.userName,
+      epithet: saved.epithet,
+    }));
+    setProfileRegistered(true);
+  };
+
+  const handleAdminSheetsSignIn = async () => {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
       const result = await googleSignIn();
       setUser(result.user);
       setAccessToken(result.accessToken);
-    } catch {
+      const reg = getRegisteredProfile(result.user.uid);
+      if (reg) {
+        setProfileRegistered(true);
+        setSettings((prev) => ({
+          ...prev,
+          userName: reg.userName,
+          epithet: reg.epithet || prev.epithet,
+        }));
+      }
+    } catch (err) {
       setAuthNotice(
-        '接続が取り消されたか、小窓が遮られました。許可を確認してもう一度お試しください。'
+        err instanceof Error
+          ? err.message
+          : '接続が取り消されたか、小窓が遮られました。許可を確認してもう一度お試しください。'
       );
     } finally {
       setIsSigningIn(false);
@@ -216,6 +301,9 @@ export default function App() {
     await googleLogout();
     setUser(null);
     setAccessToken(null);
+    setProfileRegistered(false);
+    setAuthNotice(null);
+    setActiveTab('home');
   };
 
   const handleTokenExpired = () => {
@@ -223,24 +311,92 @@ export default function App() {
     setAccessToken(null);
   };
 
-  const sidebarBorderClass = isLeftHanded ? 'border-l' : 'border-r';
+  // Loading state while Firebase resolves existing session
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-ink)]">
+        <div className="text-center space-y-2">
+          <div className="font-kyokasho text-4xl font-semibold">写。</div>
+          <p className="text-xs text-[var(--text-muted)]">読み込み中…</p>
+        </div>
+      </div>
+    );
+  }
 
-  const renderSidebarContent = () => (
+  // First-access mandatory Google login gate
+  if (!user) {
+    return (
+      <OnboardingGate
+        mode="login"
+        isSigningIn={isSigningIn}
+        authNotice={authNotice}
+        onGoogleLogin={handleBasicGoogleLogin}
+        onRegisterProfile={handleRegisterProfile}
+        onSignOut={handleGoogleSignOut}
+      />
+    );
+  }
+
+  // Mandatory username registration gate for signed-in users without a registered profile
+  if (!profileRegistered) {
+    return (
+      <OnboardingGate
+        mode="register"
+        userEmail={user.email}
+        initialUserName={user.displayName ?? ''}
+        initialEpithet={settings.epithet || '見習い'}
+        isSigningIn={isSigningIn}
+        authNotice={authNotice}
+        onGoogleLogin={handleBasicGoogleLogin}
+        onRegisterProfile={handleRegisterProfile}
+        onSignOut={handleGoogleSignOut}
+      />
+    );
+  }
+
+  const sidebarBorderClass = isLeftHanded ? 'border-l' : 'border-r';
+  const CloseIcon = isLeftHanded ? PanelRightClose : PanelLeftClose;
+  const OpenIcon = isLeftHanded ? PanelRightOpen : PanelLeftOpen;
+
+  const renderSidebarContent = (isDesktop: boolean) => (
     <div className="flex h-full flex-col justify-between p-4">
       <div className="space-y-6">
-        {/* Brand */}
-        <button
-          type="button"
-          onClick={() => handleNavigate('home')}
-          className="block w-full rounded-lg px-2 py-1 text-left transition-opacity hover:opacity-85"
-        >
-          <div className="font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] leading-none">
-            写。
-          </div>
-          <div className="mt-1.5 text-xs text-[var(--text-muted)]">
-            漢字を、感じろ。
-          </div>
-        </button>
+        {/* Brand + Collapse button */}
+        <div className="flex items-start justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => handleNavigate('home')}
+            className="block rounded-lg px-2 py-1 text-left transition-opacity hover:opacity-85"
+          >
+            <div className="font-kyokasho text-3xl font-semibold tracking-tight text-[var(--text-ink)] leading-none">
+              写。
+            </div>
+            <div className="mt-1.5 text-xs text-[var(--text-muted)]">
+              漢字を、感じろ。
+            </div>
+          </button>
+
+          {isDesktop ? (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="サイドバーを閉じる"
+              title="サイドバーを閉じる"
+              className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+            >
+              <CloseIcon className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="目録を閉じる"
+              className="mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
 
         {/* User Profile Summary */}
         <div className="border-y border-[var(--border-hairline)] px-2 py-3">
@@ -249,6 +405,9 @@ export default function App() {
           </div>
           <div className="mt-0.5 font-kyokasho text-sm font-semibold text-[var(--text-ink)] truncate">
             {settings.userName || '書生'}
+          </div>
+          <div className="mt-0.5 text-[10px] text-[var(--text-muted)] truncate">
+            {user.email}
           </div>
         </div>
 
@@ -317,6 +476,15 @@ export default function App() {
           {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
           <span>{isDark ? 'ライトモードにする' : 'ダークモードにする'}</span>
         </button>
+
+        <button
+          type="button"
+          onClick={handleGoogleSignOut}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-shu)] whitespace-nowrap"
+        >
+          <LogOut className="h-4 w-4 shrink-0" />
+          <span>ログアウト</span>
+        </button>
       </div>
     </div>
   );
@@ -369,25 +537,50 @@ export default function App() {
               isLeftHanded ? 'right-0' : 'left-0'
             }`}
           >
-            {renderSidebarContent()}
+            {renderSidebarContent(false)}
           </aside>
         </div>
       )}
 
-      {/* Desktop Sidebar + Main Layout (Flips cleanly for Left/Right handedness) */}
+      {/* Desktop Collapsible Sidebar + Main Layout (Flips cleanly for Left/Right handedness) */}
       <div
         className={`flex min-h-screen w-full ${
           isLeftHanded ? 'lg:flex-row-reverse' : 'lg:flex-row'
         }`}
       >
-        <aside
-          className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 border-[var(--border-hairline)] bg-[var(--bg-surface)] ${sidebarBorderClass}`}
-        >
-          {renderSidebarContent()}
-        </aside>
+        {sidebarOpen && (
+          <aside
+            className={`hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 border-[var(--border-hairline)] bg-[var(--bg-surface)] ${sidebarBorderClass}`}
+          >
+            {renderSidebarContent(true)}
+          </aside>
+        )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-10">
+          {/* Desktop reopen bar shown only when sidebar is collapsed */}
+          {!sidebarOpen && (
+            <div
+              className={`hidden lg:flex sticky top-0 z-20 h-12 items-center border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-6 backdrop-blur-xs ${
+                isLeftHanded ? 'justify-end' : 'justify-start'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="サイドバーを開く"
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] whitespace-nowrap"
+              >
+                <OpenIcon className="h-4 w-4" />
+                <span>目録を開く</span>
+              </button>
+            </div>
+          )}
+
+          <main
+            className={`mx-auto w-full flex-1 px-4 py-8 sm:px-6 lg:px-10 ${
+              sidebarOpen ? 'max-w-5xl' : 'max-w-6xl'
+            }`}
+          >
             {activeTab === 'home' && (
               <HomeView
                 settings={settings}
@@ -439,7 +632,7 @@ export default function App() {
             )}
 
             {activeTab === 'settings' && (
-              <SettingsView settings={settings} onChange={setSettings} />
+              <SettingsView settings={settings} onChange={handleSettingsChange} />
             )}
 
             {activeTab === 'vocab' && (
@@ -453,7 +646,7 @@ export default function App() {
                 accessToken={accessToken}
                 isSigningIn={isSigningIn}
                 authNotice={authNotice}
-                onSignIn={handleGoogleSignIn}
+                onSignIn={handleAdminSheetsSignIn}
                 onSignOut={handleGoogleSignOut}
                 onTokenExpired={handleTokenExpired}
               />

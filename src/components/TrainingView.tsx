@@ -10,8 +10,10 @@ import {
 import {
   buildTrainingQuestions,
   judgeReadingAnswer,
+  judgeWordHandwritingCandidates,
   judgeWritingAnswer,
   replaceWordWithKatakana,
+  splitWordChars,
 } from '../utils/kanjiLogic';
 import { KanjiCanvas, KanjiCanvasHandle } from './KanjiCanvas';
 import { recognizeHandwriting } from '../utils/handwritingEngine';
@@ -27,7 +29,7 @@ interface TrainingViewProps {
 
 const MODE_LABELS: Array<{ value: TrainingMode; label: string; desc: string }> = [
   { value: 'reading', label: '読み', desc: '例文の熟語の読みをひらがなで答える' },
-  { value: 'writing', label: '書き', desc: 'カタカナで示した語句を漢字で書く・入力する' },
+  { value: 'writing', label: '書き', desc: 'カタカナで示した語彙をすべて書く・入力する' },
   { value: 'homophone', label: '同音異義', desc: '同じ漢字を使う語句を一つ選ぶ' },
   { value: 'typo', label: '誤字訂正', desc: '文中の誤った表記を指摘して直す' },
 ];
@@ -54,9 +56,11 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
   const [wrongList, setWrongList] = useState<TrainingQuestion[]>([]);
   const [correctCount, setCorrectCount] = useState(0);
 
-  const [useCanvasForWriting, setUseCanvasForWriting] = useState(false);
+  const [useCanvasForWriting, setUseCanvasForWriting] = useState(true);
   const [isRecognizing, setIsRecognizing] = useState(false);
-  const canvasRef = useRef<KanjiCanvasHandle | null>(null);
+  const [recognizeNotice, setRecognizeNotice] = useState<string | null>(null);
+  const [predictedWordText, setPredictedWordText] = useState<string | null>(null);
+  const canvasRefs = useRef<Array<KanjiCanvasHandle | null>>([]);
 
   useEffect(() => {
     if (initialMode && !started) {
@@ -72,13 +76,25 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     [entries]
   );
 
-  const knownKanjiList = useMemo(
-    () => Array.from(new Set(entries.map((e) => e.kanji))),
-    [entries]
-  );
+  const knownKanjiList = useMemo(() => {
+    const set = new Set<string>();
+    entries.forEach((e) => {
+      set.add(e.kanji);
+      splitWordChars(e.word).forEach((ch) => set.add(ch));
+    });
+    return Array.from(set);
+  }, [entries]);
 
   const currentQuestion = sessionQuestions[currentIndex] ?? null;
+  const currentWordChars = useMemo(
+    () => (currentQuestion ? splitWordChars(currentQuestion.entry.word) : []),
+    [currentQuestion]
+  );
   const isFinished = started && currentIndex >= sessionQuestions.length;
+
+  const clearAllCanvases = () => {
+    canvasRefs.current.forEach((r) => r?.clear());
+  };
 
   const startSession = (customQuestions?: TrainingQuestion[]) => {
     const qs =
@@ -92,8 +108,10 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     setSelectedChoice(null);
     setAnswered(false);
     setIsCorrect(false);
+    setPredictedWordText(null);
+    setRecognizeNotice(null);
     setStarted(true);
-    canvasRef.current?.clear();
+    clearAllCanvases();
   };
 
   const resetToSetup = () => {
@@ -103,6 +121,8 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     setAnswered(false);
     setTextAnswer('');
     setSelectedChoice(null);
+    setPredictedWordText(null);
+    setRecognizeNotice(null);
   };
 
   const recordOutcome = (correct: boolean) => {
@@ -128,25 +148,43 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     recordOutcome(ok);
   };
 
-  const handleSubmitHandwriting = async () => {
+  const handleSubmitWordHandwriting = async () => {
     if (!currentQuestion || answered) return;
-    const canvas = canvasRef.current?.getCanvas();
-    const strokes = canvasRef.current?.getStrokeCount() ?? 0;
-    if (!canvas || strokes === 0) return;
+    const anyInk = currentWordChars.some((_, idx) => canvasRefs.current[idx]?.hasInk());
+    if (!anyInk) {
+      setRecognizeNotice('升目に語彙を書いてから判定を押してください。');
+      return;
+    }
 
+    setRecognizeNotice(null);
     setIsRecognizing(true);
     try {
-      const res = await recognizeHandwriting({
-        canvas,
-        strokeCount: strokes,
-        knownKanjiList,
-        learnedSamples,
-        useTesseract: true,
-      });
-      const topChars = res.candidates.slice(0, 3).map((c) => c.kanji);
-      const matched = topChars.includes(currentQuestion.entry.kanji);
-      setTextAnswer(topChars[0] ?? '');
-      recordOutcome(matched);
+      const perCharCandidates: string[][] = [];
+      for (let idx = 0; idx < currentWordChars.length; idx++) {
+        const handle = canvasRefs.current[idx];
+        const canvas = handle?.getCanvas();
+        const strokes = handle?.getStrokeCount() ?? 0;
+        if (!canvas || strokes === 0) {
+          perCharCandidates.push([]);
+          continue;
+        }
+        const res = await recognizeHandwriting({
+          canvas,
+          strokeCount: strokes,
+          knownKanjiList,
+          learnedSamples,
+          useTesseract: true,
+        });
+        perCharCandidates.push(res.candidates.map((c) => c.kanji));
+      }
+
+      const verdict = judgeWordHandwritingCandidates(
+        currentQuestion.entry.word,
+        perCharCandidates
+      );
+      setPredictedWordText(verdict.predictedWord);
+      setTextAnswer(verdict.predictedWord);
+      recordOutcome(verdict.allMatched);
     } finally {
       setIsRecognizing(false);
     }
@@ -170,7 +208,9 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     setSelectedChoice(null);
     setAnswered(false);
     setIsCorrect(false);
-    canvasRef.current?.clear();
+    setPredictedWordText(null);
+    setRecognizeNotice(null);
+    clearAllCanvases();
   };
 
   const renderPromptContent = (q: TrainingQuestion) => {
@@ -249,7 +289,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
         <div>
           <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">特訓</h1>
           <p className="mt-1.5 text-sm text-[var(--text-muted)]">
-            読み・書き・同音異義・誤字訂正の四種で、覚えた漢字を確かに定着させます。
+            読み・書き・同音異義・誤字訂正の四種で、覚えた語彙を確かに定着させます。
           </p>
         </div>
 
@@ -409,7 +449,8 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
           <div className="space-y-3">
             <div className="text-xs font-medium text-[var(--text-muted)]">
               {currentQuestion.mode === 'reading' && '下線部の熟語の読みをひらがなで答えてください。'}
-              {currentQuestion.mode === 'writing' && 'カタカナの部分に入る正しい熟語（または対象漢字）を答えてください。'}
+              {currentQuestion.mode === 'writing' &&
+                `カタカナの部分に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`}
               {currentQuestion.mode === 'homophone' && 'カタカナの部分と同じ漢字を使う熟語を一つ選んでください。'}
               {currentQuestion.mode === 'typo' && '次の文の中に誤った表記が一箇所あります。誤っている語句を選んでください。'}
             </div>
@@ -444,6 +485,17 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
               <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1 text-xs">
                 <button
                   type="button"
+                  onClick={() => setUseCanvasForWriting(true)}
+                  className={`rounded-md px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                    useCanvasForWriting
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-ink)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  語彙を書いて答える
+                </button>
+                <button
+                  type="button"
                   onClick={() => setUseCanvasForWriting(false)}
                   className={`rounded-md px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
                     !useCanvasForWriting
@@ -452,17 +504,6 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                   }`}
                 >
                   入力で答える
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUseCanvasForWriting(true)}
-                  className={`rounded-md px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
-                    useCanvasForWriting
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-ink)] shadow-xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-                  }`}
-                >
-                  書いて答える（一字判定）
                 </button>
               </div>
 
@@ -473,7 +514,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                     disabled={answered}
                     value={textAnswer}
                     onChange={(e) => setTextAnswer(e.target.value)}
-                    placeholder="漢字で入力"
+                    placeholder="漢字で語彙を入力"
                     aria-label="書きの解答入力欄"
                     className="flex-1 min-w-[200px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5 text-base text-[var(--text-ink)] disabled:opacity-60"
                   />
@@ -488,22 +529,43 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                   )}
                 </form>
               ) : (
-                <div className="space-y-3">
-                  <KanjiCanvas
-                    ref={canvasRef}
-                    compact
-                    darkMode={darkMode}
-                    sizeLabel="解答の漢字を書く升目"
-                  />
+                <div className="space-y-4">
+                  <div
+                    className={`mx-auto grid gap-4 ${
+                      currentWordChars.length === 1
+                        ? 'max-w-[260px] grid-cols-1'
+                        : currentWordChars.length === 2
+                          ? 'max-w-[520px] grid-cols-2'
+                          : 'max-w-[740px] grid-cols-2 sm:grid-cols-3'
+                    }`}
+                  >
+                    {currentWordChars.map((_, idx) => (
+                      <KanjiCanvas
+                        key={`${currentQuestion.id}-cell-${idx}`}
+                        ref={(el) => {
+                          canvasRefs.current[idx] = el;
+                        }}
+                        wordCell
+                        cellLabel={`${idx + 1}文字目`}
+                        darkMode={darkMode}
+                        sizeLabel={`解答の ${idx + 1} 文字目を書く升目`}
+                      />
+                    ))}
+                  </div>
+
+                  {recognizeNotice && (
+                    <p className="text-center text-xs text-[var(--accent-shu)]">{recognizeNotice}</p>
+                  )}
+
                   {!answered && (
                     <div className="flex justify-center">
                       <button
                         type="button"
                         disabled={isRecognizing}
-                        onClick={handleSubmitHandwriting}
+                        onClick={handleSubmitWordHandwriting}
                         className="rounded-lg bg-[var(--accent-ai)] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-ai-hover)] disabled:opacity-60 whitespace-nowrap"
                       >
-                        {isRecognizing ? '判定中…' : '書いた文字で判定する'}
+                        {isRecognizing ? '判定中…' : '書いた語彙で判定する'}
                       </button>
                     </div>
                   )}
@@ -610,6 +672,11 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                   </>
                 )}
               </div>
+              {predictedWordText && (
+                <p className="text-xs text-[var(--text-muted)]">
+                  読み取った語彙：<strong className="font-kyokasho text-sm text-[var(--text-ink)]">{predictedWordText}</strong>
+                </p>
+              )}
               <p className="text-sm leading-relaxed text-[var(--text-ink)]">
                 {currentQuestion.explanation}
               </p>
@@ -619,7 +686,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                   onClick={() => onOpenInPractice(currentQuestion.entry)}
                   className="text-xs font-medium text-[var(--accent-ai)] hover:underline"
                 >
-                  「{currentQuestion.entry.kanji}」を学び場で書き直す
+                  「{currentQuestion.entry.word}」を学び場で書き直す
                 </button>
                 <button
                   type="button"

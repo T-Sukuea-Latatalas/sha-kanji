@@ -21,6 +21,12 @@ export interface AppSettings {
   handedness: Handedness;
 }
 
+export interface UserProfileRecord {
+  userName: string;
+  epithet: string;
+  registeredAt: number;
+}
+
 export interface DailyStudyRecord {
   dateKey: string; // YYYY-MM-DD (local time)
   practiceCount: number;

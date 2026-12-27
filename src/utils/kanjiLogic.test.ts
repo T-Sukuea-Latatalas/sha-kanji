@@ -11,11 +11,14 @@ import {
   getKanjiVgHex,
   getUnicodeHex,
   hiraganaToKatakana,
+  isKanjiChar,
   judgeReadingAnswer,
+  judgeWordHandwritingCandidates,
   judgeWritingAnswer,
   katakanaToHiragana,
   replaceWordWithKatakana,
   sortKanjiEntries,
+  splitWordChars,
 } from './kanjiLogic';
 import { KANJI_CATALOG } from '../data/kanjiCatalog';
 
@@ -168,3 +171,26 @@ test('CSV round-trip and spreadsheet ID extraction work accurately', () => {
   );
   assert.equal(extractSpreadsheetId('invalid'), null);
 });
+
+test('splitWordChars, isKanjiChar, and judgeWordHandwritingCandidates evaluate compound words', () => {
+  assert.deepEqual(splitWordChars(' 写実 '), ['写', '実']);
+  assert.equal(isKanjiChar('写'), true);
+  assert.equal(isKanjiChar('あ'), false);
+
+  const ok = judgeWordHandwritingCandidates('写実', [
+    ['写', '与'],
+    ['木', '実'],
+  ]);
+  assert.equal(ok.allMatched, true);
+  assert.deepEqual(ok.charMatches, [true, true]);
+  assert.equal(ok.predictedWord, '写木');
+
+  const partial = judgeWordHandwritingCandidates('写実', [
+    ['写'],
+    ['永', '水', '火'],
+  ]);
+  assert.equal(partial.allMatched, false);
+  assert.deepEqual(partial.charMatches, [true, false]);
+  assert.equal(partial.predictedWord, '写永');
+});
+

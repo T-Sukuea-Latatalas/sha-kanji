@@ -219,6 +219,42 @@ export function judgeWritingAnswer(input: string, entry: KanjiEntry): boolean {
 }
 
 /**
+ * 語彙をUnicode文字単位の配列へ分割する
+ */
+export function splitWordChars(word: string): string[] {
+  return Array.from(word.trim().replace(/[\s\u3000]/g, ''));
+}
+
+/**
+ * 漢字1文字かどうかを判定する
+ */
+export function isKanjiChar(ch: string): boolean {
+  return /\p{Script=Han}/u.test(ch);
+}
+
+/**
+ * 各升目の手書き認識候補リストから語彙全体の正誤を判定する
+ */
+export function judgeWordHandwritingCandidates(
+  targetWord: string,
+  perCharCandidates: string[][]
+): { allMatched: boolean; charMatches: boolean[]; predictedWord: string } {
+  const targetChars = splitWordChars(targetWord);
+  const charMatches = targetChars.map((ch, idx) => {
+    const cands = perCharCandidates[idx] ?? [];
+    return cands.slice(0, 3).includes(ch);
+  });
+  const predictedWord = targetChars
+    .map((_, idx) => perCharCandidates[idx]?.[0] ?? '？')
+    .join('');
+  return {
+    allMatched: targetChars.length > 0 && charMatches.every(Boolean),
+    charMatches,
+    predictedWord,
+  };
+}
+
+/**
  * 特訓の問題配列を生成する
  */
 export function buildTrainingQuestions(

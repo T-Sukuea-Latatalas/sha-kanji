@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react';
 import { loadKanjiStrokePaths } from '../utils/kanjiVgLoader';
 
@@ -19,6 +19,12 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
   kanji,
   darkMode = false,
 }) => {
+  const reactId = useId();
+  const maskPrefix = useMemo(
+    () => `sha-so-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    [reactId]
+  );
+
   const [paths, setPaths] = useState<string[]>([]);
   const [source, setSource] = useState<'bundled' | 'kanjivg' | 'none'>('none');
   const [loading, setLoading] = useState(true);
@@ -26,6 +32,7 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaySpeed>('normal');
   const [showNumbers, setShowNumbers] = useState(true);
+  const [showGuideLines, setShowGuideLines] = useState(false);
   const pathRefs = useRef<Array<SVGPathElement | null>>([]);
   const [lengths, setLengths] = useState<number[]>([]);
   const [animProgress, setAnimProgress] = useState(1);
@@ -162,19 +169,65 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
   }, [paths]);
 
   const strokeDoneColor = darkMode ? '#EEF1F4' : '#181B1F';
-  const strokeBgColor = darkMode ? '#334155' : '#E2E8F0';
+  const ghostGlyphColor = darkMode ? 'rgba(238, 241, 244, 0.14)' : 'rgba(24, 27, 31, 0.11)';
+  const guideStrokeColor = darkMode ? 'rgba(90, 163, 224, 0.45)' : 'rgba(15, 76, 129, 0.32)';
   const activeStrokeColor = darkMode ? '#E87268' : '#B43228';
   const badgeColor = darkMode ? '#5AA3E0' : '#0F4C81';
 
+  const doneMaskId = `${maskPrefix}-done`;
+  const activeMaskId = `${maskPrefix}-active`;
+  const hasActiveStroke = isPlaying && currentStep < paths.length;
+  const activePath = hasActiveStroke ? paths[currentStep] : '';
+  const activeLen = lengths[currentStep] ?? 120;
+  const activeDashOffset = activeLen * (1 - animProgress);
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="relative mx-auto w-full max-w-[400px] aspect-square overflow-hidden rounded-lg border-2 border-[var(--grid-border)] bg-[var(--grid-paper)] shadow-xs">
+      <div className="relative mx-auto w-full max-w-[380px] aspect-square overflow-hidden rounded-lg border-2 border-[var(--grid-border)] bg-[var(--grid-paper)] shadow-xs">
         <svg
           viewBox="0 0 109 109"
           className="h-full w-full"
           role="img"
-          aria-label={`「${kanji}」の書き順表示`}
+          aria-label={`「${kanji}」の教科書体書き順表示`}
         >
+          <defs>
+            {/* Mask revealing all completed strokes of the true Kyokashotai glyph */}
+            <mask id={doneMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="109" height="109">
+              <rect x="0" y="0" width="109" height="109" fill="black" />
+              {paths.map((d, idx) =>
+                idx < currentStep ? (
+                  <path
+                    key={`m-done-${idx}`}
+                    d={d}
+                    fill="none"
+                    stroke="white"
+                    strokeWidth="13.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : null
+              )}
+            </mask>
+
+            {/* Mask animating the active stroke across the true Kyokashotai glyph */}
+            <mask id={activeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="109" height="109">
+              <rect x="0" y="0" width="109" height="109" fill="black" />
+              {hasActiveStroke && activePath && (
+                <path
+                  d={activePath}
+                  fill="none"
+                  stroke="white"
+                  strokeWidth="13.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={activeLen}
+                  strokeDashoffset={activeDashOffset}
+                />
+              )}
+            </mask>
+          </defs>
+
+          {/* Cross-leader grid */}
           <line
             x1="54.5"
             y1="0"
@@ -194,44 +247,83 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
             strokeDasharray="2.5 2"
           />
 
-          {paths.map((d, idx) => (
-            <path
-              key={`bg-${idx}`}
-              d={d}
-              fill="none"
-              stroke={strokeBgColor}
-              strokeWidth="4.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ))}
+          {/* Ghost Kyokashotai character silhouette */}
+          <text
+            x="54.5"
+            y="53.5"
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize="92"
+            fill={ghostGlyphColor}
+            className="font-kyokasho select-none"
+          >
+            {kanji}
+          </text>
 
-          {paths.map((d, idx) => {
-            const len = lengths[idx] ?? 120;
-            const isDone = idx < currentStep;
-            const isCurrent = isPlaying && idx === currentStep;
-            const dashOffset = isDone ? 0 : isCurrent ? len * (1 - animProgress) : len;
-            const color = isCurrent ? activeStrokeColor : strokeDoneColor;
+          {/* Completed strokes rendered in exact Kyokashotai font */}
+          {currentStep > 0 && (
+            <text
+              x="54.5"
+              y="53.5"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize="92"
+              fill={strokeDoneColor}
+              mask={`url(#${doneMaskId})`}
+              className="font-kyokasho select-none"
+            >
+              {kanji}
+            </text>
+          )}
 
-            return (
+          {/* Currently animating stroke rendered in exact Kyokashotai font */}
+          {hasActiveStroke && (
+            <text
+              x="54.5"
+              y="53.5"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize="92"
+              fill={activeStrokeColor}
+              mask={`url(#${activeMaskId})`}
+              className="font-kyokasho select-none"
+            >
+              {kanji}
+            </text>
+          )}
+
+          {/* Optional centerline stroke guide overlay */}
+          {showGuideLines &&
+            paths.map((d, idx) => (
               <path
-                key={`fg-${idx}`}
+                key={`guide-${idx}`}
+                d={d}
+                fill="none"
+                stroke={idx === currentStep && isPlaying ? activeStrokeColor : guideStrokeColor}
+                strokeWidth="1.2"
+                strokeDasharray="2 1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ))}
+
+          {/* Invisible measurement paths for accurate getTotalLength() */}
+          <g aria-hidden="true" style={{ opacity: 0, pointerEvents: 'none' }}>
+            {paths.map((d, idx) => (
+              <path
+                key={`measure-${idx}`}
                 ref={(el) => {
                   pathRefs.current[idx] = el;
                 }}
                 d={d}
                 fill="none"
-                stroke={color}
-                strokeWidth="4.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray={len}
-                strokeDashoffset={dashOffset}
-                style={{ opacity: isDone || isCurrent ? 1 : 0 }}
+                stroke="transparent"
+                strokeWidth="1"
               />
-            );
-          })}
+            ))}
+          </g>
 
+          {/* Stroke order badges with collision avoidance */}
           {showNumbers &&
             paths.map((_, idx) => {
               const pt = badgePositions[idx] ?? { x: 10, y: 10 };
@@ -243,7 +335,7 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
                   <circle
                     r="3.6"
                     fill={isHighlighted ? activeStrokeColor : badgeColor}
-                    fillOpacity={isHighlighted ? 0.96 : 0.92}
+                    fillOpacity={isHighlighted ? 0.96 : 0.9}
                   />
                   <text
                     textAnchor="middle"
@@ -345,15 +437,26 @@ export const StrokeOrderViewer: React.FC<StrokeOrderViewerProps> = ({
           ))}
         </div>
 
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--text-muted)]">
-          <input
-            type="checkbox"
-            checked={showNumbers}
-            onChange={(e) => setShowNumbers(e.target.checked)}
-            className="h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-ai)]"
-          />
-          画番号を表示
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              checked={showNumbers}
+              onChange={(e) => setShowNumbers(e.target.checked)}
+              className="h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-ai)]"
+            />
+            画番号
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              checked={showGuideLines}
+              onChange={(e) => setShowGuideLines(e.target.checked)}
+              className="h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-ai)]"
+            />
+            筆路の目安
+          </label>
+        </div>
       </div>
     </div>
   );

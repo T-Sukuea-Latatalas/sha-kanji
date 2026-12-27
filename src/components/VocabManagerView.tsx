@@ -90,7 +90,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
   const isAdmin = isAdminUser(user);
 
   // Strict Admin Gate: signed out
-  if (!user || !accessToken) {
+  if (!user) {
     return (
       <div className="space-y-6">
         <section className="border-b border-[var(--border-hairline)] pb-5">
@@ -156,15 +156,55 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)] whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" />
-              接続を切る
+              ログアウト
             </button>
             <button
               type="button"
               onClick={onSignIn}
               className="rounded-lg bg-[var(--accent-ai)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--accent-ai-hover)] whitespace-nowrap"
             >
-              別の利用者で入り直す
+              管理者アカウントで接続
             </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // Verified Admin awaiting elevated Google Sheets scope token (kept strictly in memory)
+  if (!accessToken) {
+    return (
+      <div className="space-y-6">
+        <section className="border-b border-[var(--border-hairline)] pb-5">
+          <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">
+            語彙管理（管理者専用）
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+            管理者確認済み：{user.email}
+          </p>
+        </section>
+
+        <section className="mx-auto max-w-lg rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]">
+            <Lock className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-lg font-semibold text-[var(--text-ink)]">
+            Google スプレッドシート連携の許可
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--text-muted)]">
+            語彙の管理・表計算ソフトへの読み書きを行うため、この画面内でのみ有効な接続鍵を取得します。接続鍵は端末に保存されません。
+          </p>
+          {authNotice && (
+            <p className="mt-4 rounded-lg border border-[var(--accent-shu)]/40 bg-[var(--accent-shu-soft)] px-3.5 py-2.5 text-xs text-[var(--accent-shu)]">
+              {authNotice}
+            </p>
+          )}
+          <div className="mt-6 flex justify-center">
+            <GoogleSignInButton
+              onClick={onSignIn}
+              disabled={isSigningIn}
+              label="スプレッドシートに接続"
+            />
           </div>
         </section>
       </div>

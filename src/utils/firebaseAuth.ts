@@ -23,46 +23,61 @@ export const isAdminUser = (user: User | null): boolean => {
   );
 };
 
-const provider = new GoogleAuthProvider();
-SHEETS_SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({ prompt: 'select_account' });
+// Least-privilege provider for normal app login (no sensitive Sheets scope).
+const basicProvider = new GoogleAuthProvider();
+basicProvider.setCustomParameters({ prompt: 'select_account' });
 
-let isSigningIn = false;
-// Access token is cached strictly in memory (never in localStorage or sessionStorage).
+// Elevated provider requested ONLY inside admin-only 語彙管理 when connecting Sheets.
+const sheetsProvider = new GoogleAuthProvider();
+SHEETS_SCOPES.forEach((scope) => sheetsProvider.addScope(scope));
+sheetsProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Sheets access token is cached strictly in memory (never in localStorage or sessionStorage).
 let cachedAccessToken: string | null = null;
 
+/**
+ * Subscribe to Firebase Auth session state.
+ * Preserves the logged-in user across reloads without forcing repeated popups.
+ */
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthSignedOut?: () => void
+  onAuthChanged: (user: User | null, sheetsToken: string | null) => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthSignedOut?.();
-      }
-    } else {
+    if (!user) {
       cachedAccessToken = null;
-      onAuthSignedOut?.();
+      onAuthChanged(null, null);
+      return;
     }
+    onAuthChanged(user, isAdminUser(user) ? cachedAccessToken : null);
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
-  isSigningIn = true;
-  try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('接続鍵の取得に失敗しました。もう一度お試しください。');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } finally {
-    isSigningIn = false;
+/**
+ * Standard Google Sign-In for all learners (no Google Sheets scope requested).
+ */
+export const googleBasicSignIn = async (): Promise<{ user: User }> => {
+  const result = await signInWithPopup(auth, basicProvider);
+  if (!isAdminUser(result.user)) {
+    cachedAccessToken = null;
   }
+  return { user: result.user };
+};
+
+/**
+ * Admin Google Sign-In requesting Google Sheets scope.
+ */
+export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+  const result = await signInWithPopup(auth, sheetsProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('接続鍵の取得に失敗しました。もう一度お試しください。');
+  }
+  if (!isAdminUser(result.user)) {
+    cachedAccessToken = null;
+    throw new Error('このアカウントは管理者として登録されていません。');
+  }
+  cachedAccessToken = credential.accessToken;
+  return { user: result.user, accessToken: cachedAccessToken };
 };
 
 export const getAccessToken = (): string | null => cachedAccessToken;

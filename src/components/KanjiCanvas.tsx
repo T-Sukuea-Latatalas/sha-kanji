@@ -16,8 +16,12 @@ interface KanjiCanvasProps {
   brushWidth?: number;
   sizeLabel?: string;
   compact?: boolean;
+  wordCell?: boolean;
+  active?: boolean;
+  cellLabel?: string;
   darkMode?: boolean;
   onStrokeChange?: (strokeCount: number) => void;
+  onInteract?: () => void;
   ref?: React.Ref<KanjiCanvasHandle>;
 }
 
@@ -30,8 +34,12 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   brushWidth = 14,
   sizeLabel = '手書き練習の升目',
   compact = false,
+  wordCell = false,
+  active = false,
+  cellLabel,
   darkMode = false,
   onStrokeChange,
+  onInteract,
   ref,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -136,6 +144,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    onInteract?.();
     e.currentTarget.setPointerCapture(e.pointerId);
     isDrawingRef.current = true;
     const pt = getCanvasPoint(e);
@@ -164,10 +173,23 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
+      {cellLabel && (
+        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+          <span className={active ? 'font-semibold text-[var(--accent-ai)]' : ''}>
+            {cellLabel}
+          </span>
+          <span className="tabular-nums">{strokeCount} 画</span>
+        </div>
+      )}
       <div
-        className={`relative mx-auto w-full aspect-square select-none overflow-hidden rounded-lg border-2 border-[var(--grid-border)] bg-[var(--grid-paper)] shadow-xs ${
-          compact ? 'max-w-[280px]' : 'max-w-[400px]'
+        onClick={() => onInteract?.()}
+        className={`relative mx-auto w-full aspect-square select-none overflow-hidden rounded-lg border-2 bg-[var(--grid-paper)] shadow-xs transition-colors ${
+          active
+            ? 'border-[var(--accent-ai)] ring-2 ring-[var(--accent-ai)]/20'
+            : 'border-[var(--grid-border)]'
+        } ${
+          wordCell ? 'max-w-[240px]' : compact ? 'max-w-[280px]' : 'max-w-[400px]'
         }`}
       >
         {/* Cross-leader grid (十字リーダー入り升目) */}
@@ -225,7 +247,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
             className="pointer-events-none absolute inset-0 flex items-center justify-center font-kyokasho text-[var(--accent-ai)]"
             style={{
               opacity: watermarkOpacity,
-              fontSize: compact ? '196px' : '270px',
+              fontSize: wordCell ? 'clamp(92px, 14vw, 172px)' : compact ? '196px' : '270px',
               lineHeight: 1,
             }}
           >
@@ -238,7 +260,7 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
           ref={canvasRef}
           width={INTERNAL_RES}
           height={INTERNAL_RES}
-          data-testid={compact ? 'search-kanji-canvas' : 'practice-kanji-canvas'}
+          data-testid={compact ? 'search-kanji-canvas' : wordCell ? 'practice-word-canvas' : 'practice-kanji-canvas'}
           aria-label={sizeLabel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -251,25 +273,35 @@ export const KanjiCanvas: React.FC<KanjiCanvasProps> = ({
 
       {/* Compact inline toolbar */}
       <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-        <span className="tabular-nums">書いた画数 {strokeCount} 画</span>
-        <div className="flex items-center gap-2">
+        {!cellLabel ? (
+          <span className="tabular-nums">書いた画数 {strokeCount} 画</span>
+        ) : (
+          <span />
+        )}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={handleUndo}
             disabled={strokeCount === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+            aria-label="一手戻す"
+            className={`inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap ${
+              wordCell ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+            }`}
           >
             <Undo2 className="h-3.5 w-3.5" />
-            一手戻す
+            {wordCell ? '戻す' : '一手戻す'}
           </button>
           <button
             type="button"
             onClick={handleClear}
             disabled={strokeCount === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap"
+            aria-label="すべて消す"
+            className={`inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-medium text-[var(--text-ink)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-40 whitespace-nowrap ${
+              wordCell ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+            }`}
           >
             <Eraser className="h-3.5 w-3.5" />
-            すべて消す
+            {wordCell ? '消す' : 'すべて消す'}
           </button>
         </div>
       </div>
