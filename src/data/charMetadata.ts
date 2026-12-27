@@ -120,10 +120,13 @@ export function resolveCharMetadata(
 ): CharMetadata {
   const unicode = getUnicodeHex(ch);
 
-  if (activeEntry.kanji === ch) {
+  const hasMeta = (e: KanjiEntry) =>
+    Boolean(e.radical.trim()) || e.strokes > 0 || Boolean(e.fourCorner.trim());
+
+  if (activeEntry.kanji === ch && hasMeta(activeEntry)) {
     return {
       char: ch,
-      radical: activeEntry.radical,
+      radical: activeEntry.radical || '—',
       radicalName: activeEntry.radicalName,
       radicalStrokes: activeEntry.radicalStrokes || RADICAL_STROKES_MAP[activeEntry.radical] || 0,
       strokes: activeEntry.strokes,
@@ -147,11 +150,11 @@ export function resolveCharMetadata(
     };
   }
 
-  const otherEntry = entries.find((e) => e.kanji === ch);
+  const otherEntry = entries.find((e) => e.kanji === ch && hasMeta(e));
   if (otherEntry) {
     return {
       char: ch,
-      radical: otherEntry.radical,
+      radical: otherEntry.radical || '—',
       radicalName: otherEntry.radicalName,
       radicalStrokes: otherEntry.radicalStrokes || RADICAL_STROKES_MAP[otherEntry.radical] || 0,
       strokes: otherEntry.strokes,

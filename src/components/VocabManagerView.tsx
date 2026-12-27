@@ -507,8 +507,11 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
     const leadChar = Array.from(w)[0] || '一';
     const entry: KanjiEntry = {
       id: `custom-${Date.now()}`,
-      chapter: Math.max(1, parseInt(newChapter, 10) || 1),
-      chapterTitle: newChapterTitle,
+      chapter: Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0 ? parseInt(newChapter, 10) : 0,
+      chapterTitle:
+        (Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0
+          ? `第${parseInt(newChapter, 10)}章`
+          : newChapterTitle),
       kanji: leadChar,
       word: w,
       reading: r || w,
@@ -533,7 +536,9 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
       setPendingAction({
         kind: 'append',
         title: 'スプレッドシートにも追記しますか？',
-        description: `「${sheetMeta.title}」（${selectedTab}）の末尾に「${entry.word}（${entry.reading}）」を追加します。`,
+        description: entry.reading
+          ? `「${sheetMeta.title}」（${selectedTab}）の末尾に「${entry.word}（${entry.reading}）」を追加します。`
+          : `「${sheetMeta.title}」（${selectedTab}）の末尾に「${entry.word}」を追加します。`,
         affectedCount: 1,
         onConfirm: async () => {
           await appendSheetEntry(
@@ -790,22 +795,22 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
                     <tr>
                       <th className="px-3 py-2 font-medium">章</th>
                       <th className="px-3 py-2 font-medium">語彙</th>
-                      <th className="px-3 py-2 font-medium">読み</th>
-                      <th className="px-3 py-2 font-medium">例文</th>
-                      <th className="px-3 py-2 font-medium">四角号碼</th>
+                      <th className="px-3 py-2 font-medium">文（漢字）</th>
+                      <th className="px-3 py-2 font-medium">語彙意味</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-hairline)] bg-[var(--bg-surface)]">
                     {liveSheetRows.slice(0, 12).map((row) => (
                       <tr key={row.id}>
-                        <td className="px-3 py-2 tabular-nums">{row.chapter}</td>
-                        <td className="px-3 py-2 font-kyokasho text-base font-medium">{row.word}</td>
-                        <td className="px-3 py-2 text-[var(--text-muted)]">{row.reading}</td>
-                        <td className="px-3 py-2 max-w-[280px] truncate text-[var(--text-muted)]">
+                        <td className="px-3 py-2 tabular-nums whitespace-nowrap">{row.chapter}</td>
+                        <td className="px-3 py-2 font-kyokasho text-base font-medium whitespace-nowrap">
+                          {row.word}
+                        </td>
+                        <td className="px-3 py-2 max-w-[300px] truncate text-[var(--text-muted)]">
                           {row.example}
                         </td>
-                        <td className="px-3 py-2 font-mono tabular-nums text-[var(--text-muted)]">
-                          {row.fourCorner}
+                        <td className="px-3 py-2 max-w-[260px] truncate text-[var(--text-muted)]">
+                          {row.meaning}
                         </td>
                       </tr>
                     ))}
@@ -829,7 +834,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
               手元の表計算（CSV）と語彙追加
             </h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              列：章・章題・漢字・熟語・読み・意味・例文・部首・部首名・総画・四角号碼・備考
+              列：章・語彙・文（漢字）・語彙意味
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -951,7 +956,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
           <div className="flex min-w-0 gap-2">
             <input
               type="number"
-              min={1}
+              min={0}
               value={newChapter}
               onChange={(e) => setNewChapter(e.target.value)}
               placeholder="章"

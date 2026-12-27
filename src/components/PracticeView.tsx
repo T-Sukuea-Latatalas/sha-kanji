@@ -394,7 +394,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
           <div className="flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-center text-xs sm:text-sm text-[var(--text-muted)]">
             <span className="truncate">
-              第{selectedEntry.chapter}章 · {selectedEntry.chapterTitle}
+              {selectedEntry.chapterTitle &&
+              selectedEntry.chapterTitle !== `第${selectedEntry.chapter}章`
+                ? `第${selectedEntry.chapter}章 · ${selectedEntry.chapterTitle}`
+                : `第${selectedEntry.chapter}章`}
             </span>
             <span aria-hidden="true" className="hidden sm:inline">/</span>
             <span className="font-mono font-semibold tabular-nums text-[var(--text-ink)] whitespace-nowrap">

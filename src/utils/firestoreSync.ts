@@ -519,19 +519,27 @@ export async function fetchGlobalVocabEntries(): Promise<KanjiEntry[]> {
       const d = docSnap.data();
       const raw: KanjiEntry = {
         id: docSnap.id,
-        chapter: clampInt(d.chapter ?? 1, 1, 999),
-        chapterTitle: typeof d.chapterTitle === 'string' ? d.chapterTitle : '第1章',
+        chapter: clampInt(d.chapter ?? 0, 0, 999),
+        chapterTitle:
+          typeof d.chapterTitle === 'string' && d.chapterTitle
+            ? d.chapterTitle
+            : `第${clampInt(d.chapter ?? 0, 0, 999)}章`,
         kanji: typeof d.kanji === 'string' ? d.kanji : '写',
         word: typeof d.word === 'string' ? d.word : '写実',
         reading: typeof d.reading === 'string' ? d.reading : '',
-        katakana: typeof d.katakana === 'string' ? d.katakana : hiraganaToKatakana(d.reading ?? ''),
+        katakana:
+          typeof d.katakana === 'string'
+            ? d.katakana
+            : d.reading
+              ? hiraganaToKatakana(d.reading)
+              : '',
         meaning: typeof d.meaning === 'string' ? d.meaning : '',
         example: typeof d.example === 'string' ? d.example : '',
-        radical: typeof d.radical === 'string' ? d.radical : '一',
-        radicalName: typeof d.radicalName === 'string' ? d.radicalName : 'いち',
-        radicalStrokes: clampInt(d.radicalStrokes ?? 1, 0, 64),
-        strokes: clampInt(d.strokes ?? 1, 0, 64),
-        fourCorner: typeof d.fourCorner === 'string' ? d.fourCorner : '00000',
+        radical: typeof d.radical === 'string' ? d.radical : '',
+        radicalName: typeof d.radicalName === 'string' ? d.radicalName : '',
+        radicalStrokes: clampInt(d.radicalStrokes ?? 0, 0, 64),
+        strokes: clampInt(d.strokes ?? 0, 0, 64),
+        fourCorner: typeof d.fourCorner === 'string' ? d.fourCorner : '',
         onYomi: Array.isArray(d.onYomi) ? d.onYomi.map(String) : [],
         kunYomi: Array.isArray(d.kunYomi) ? d.kunYomi.map(String) : [],
         note: typeof d.note === 'string' && d.note ? d.note : undefined,
@@ -566,26 +574,31 @@ export async function publishGlobalVocabToCloud(params: {
     const docsToWrite = boundedEntries.map((entry, idx) => {
       const docId = `v_${String(idx + 1).padStart(4, '0')}`;
       keepIds.add(docId);
-      const reading = clampStr(entry.reading, 80, entry.word || entry.kanji || 'よみ');
+      const chapter = clampInt(entry.chapter, 0, 999);
+      const reading = clampStr(entry.reading, 80, '');
       const word = clampStr(entry.word, 40, entry.kanji || '語彙');
       const kanji = clampStr(entry.kanji, 4, Array.from(word)[0] || '一');
       return {
         docId,
         data: {
           orderIndex: idx,
-          chapter: clampInt(entry.chapter, 1, 999),
-          chapterTitle: clampStr(entry.chapterTitle, 80, `第${clampInt(entry.chapter, 1, 999)}章`),
+          chapter,
+          chapterTitle: clampStr(entry.chapterTitle, 80, `第${chapter}章`),
           kanji,
           word,
           reading,
-          katakana: clampStr(entry.katakana || hiraganaToKatakana(reading), 80, hiraganaToKatakana(reading)),
-          meaning: clampStr(entry.meaning, 300, '意味未記入'),
-          example: clampStr(entry.example, 400, `${word}を使った例文です。`),
-          radical: clampStr(entry.radical, 8, '一'),
-          radicalName: clampStr(entry.radicalName, 40, 'いち'),
+          katakana: clampStr(
+            entry.katakana || (reading ? hiraganaToKatakana(reading) : ''),
+            80,
+            ''
+          ),
+          meaning: clampStr(entry.meaning, 300, ''),
+          example: clampStr(entry.example, 400, word),
+          radical: clampStr(entry.radical, 8, ''),
+          radicalName: clampStr(entry.radicalName, 40, ''),
           radicalStrokes: clampInt(entry.radicalStrokes, 0, 64),
           strokes: clampInt(entry.strokes, 0, 64),
-          fourCorner: clampStr(entry.fourCorner, 10, '00000'),
+          fourCorner: clampStr(entry.fourCorner, 10, ''),
           onYomi: (entry.onYomi ?? []).slice(0, 10).map((s) => clampStr(s, 30)).filter(Boolean),
           kunYomi: (entry.kunYomi ?? []).slice(0, 10).map((s) => clampStr(s, 30)).filter(Boolean),
           note: clampStr(entry.note ?? '', 400, ''),

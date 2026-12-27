@@ -172,7 +172,7 @@ export async function appendSheetEntry(
   const row = entriesToSheetValues([entry])[1];
   const res = await fetch(
     `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `${safeTab}!A1:L1`
+      `${safeTab}!A1:D1`
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     {
       method: 'POST',

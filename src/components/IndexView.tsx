@@ -116,7 +116,11 @@ export const IndexView: React.FC<IndexViewProps> = ({
   const uniqueRadicals = useMemo(
     () =>
       Array.from(
-        new Map(indexedEntries.map((e) => [e.radical, e.radicalName])).entries()
+        new Map(
+          indexedEntries
+            .filter((e) => e.radical.trim().length > 0 && e.radical !== '—')
+            .map((e) => [e.radical, e.radicalName])
+        ).entries()
       ).sort((a, b) => a[0].localeCompare(b[0], 'ja')),
     [indexedEntries]
   );
@@ -158,22 +162,27 @@ export const IndexView: React.FC<IndexViewProps> = ({
     const map = new Map<string, typeof indexedEntries>();
     const getGroupKey = (entry: (typeof indexedEntries)[number]): string => {
       switch (sortMode) {
-        case 'chapter':
-          return `第${entry.chapter}章　${entry.chapterTitle}`;
+        case 'chapter': {
+          const defaultLabel = `第${entry.chapter}章`;
+          return entry.chapterTitle && entry.chapterTitle !== defaultLabel
+            ? `${defaultLabel}　${entry.chapterTitle}`
+            : defaultLabel;
+        }
         case 'radical': {
+          if (!entry.radical || entry.radical === '—') return '部首未設定';
           const radName = radicalDisplayMap.get(entry.radical) ?? entry.radicalName;
           return radName
-            ? `部首「${entry.radical}」（${radName}·${entry.radicalStrokes}画）`
-            : `部首「${entry.radical}」（${entry.radicalStrokes}画）`;
+            ? `部首「${entry.radical}」（${radName}${entry.radicalStrokes > 0 ? `·${entry.radicalStrokes}画` : ''}）`
+            : `部首「${entry.radical}」${entry.radicalStrokes > 0 ? `（${entry.radicalStrokes}画）` : ''}`;
         }
         case 'strokes':
-          return `${entry.strokes}画`;
+          return entry.strokes > 0 ? `${entry.strokes}画` : '画数未設定';
         case 'reading': {
           const head = entry.reading.charAt(0);
-          return `「${head}」の段`;
+          return head ? `「${head}」の段` : '読みなし';
         }
         case 'fourCorner':
-          return `号碼 ${entry.fourCorner.slice(0, 2)}xx`;
+          return entry.fourCorner ? `号碼 ${entry.fourCorner.slice(0, 2)}xx` : '号碼未設定';
         case 'unicode':
           return `符号 ${getUnicodeHex(entry.kanji).slice(0, 4)}xx`;
       }
@@ -669,20 +678,34 @@ export const IndexView: React.FC<IndexViewProps> = ({
                       <span className="font-kyokasho text-2xl font-semibold leading-snug text-[var(--text-ink)] tracking-wide">
                         {entry.word}
                       </span>
-                      <span className="text-xs text-[var(--text-muted)] shrink-0">
-                        {entry.reading}
-                      </span>
+                      {entry.reading && (
+                        <span className="text-xs text-[var(--text-muted)] shrink-0">
+                          {entry.reading}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs leading-relaxed text-[var(--text-muted)] line-clamp-2">
                       {entry.meaning}
                     </p>
                     <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
-                      <span>部首 {entry.radical}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{entry.strokes}画</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{entry.fourCorner}</span>
-                      <span aria-hidden="true">·</span>
+                      {entry.radical && entry.radical !== '—' && (
+                        <>
+                          <span>部首 {entry.radical}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      {entry.strokes > 0 && (
+                        <>
+                          <span className="tabular-nums">{entry.strokes}画</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      {entry.fourCorner && (
+                        <>
+                          <span className="font-mono tabular-nums">{entry.fourCorner}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span className="font-mono tabular-nums">
                         {getUnicodeHex(entry.kanji)}
                       </span>

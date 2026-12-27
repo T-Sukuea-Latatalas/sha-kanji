@@ -248,7 +248,7 @@ service cloud.firestore {
         && data.orderIndex >= 0
         && data.orderIndex <= 5000
         && data.chapter is int
-        && data.chapter >= 1
+        && data.chapter >= 0
         && data.chapter <= 999
         && data.chapterTitle is string
         && data.chapterTitle.size() >= 1
@@ -260,22 +260,17 @@ service cloud.firestore {
         && data.word.size() >= 1
         && data.word.size() <= 40
         && data.reading is string
-        && data.reading.size() >= 1
         && data.reading.size() <= 80
         && data.katakana is string
-        && data.katakana.size() >= 1
         && data.katakana.size() <= 80
         && data.meaning is string
-        && data.meaning.size() >= 1
         && data.meaning.size() <= 300
         && data.example is string
         && data.example.size() >= 1
         && data.example.size() <= 400
         && data.radical is string
-        && data.radical.size() >= 1
         && data.radical.size() <= 8
         && data.radicalName is string
-        && data.radicalName.size() >= 1
         && data.radicalName.size() <= 40
         && data.radicalStrokes is int
         && data.radicalStrokes >= 0

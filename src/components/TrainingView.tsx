@@ -352,6 +352,30 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
 
   const renderPromptContent = (q: TrainingQuestion) => {
     if (q.mode === 'writing') {
+      const hasKatakana = Boolean(q.entry.katakana.trim());
+      if (!hasKatakana) {
+        const parts = q.entry.example.split(q.entry.word);
+        const blank = '＿'.repeat(splitWordChars(q.entry.word).length);
+        return (
+          <div className="space-y-2">
+            <p className="font-kyokasho text-2xl leading-relaxed text-[var(--text-ink)]">
+              {parts.map((part, i) => (
+                <React.Fragment key={i}>
+                  {part}
+                  {i < parts.length - 1 && (
+                    <span className="mx-0.5 border-b-2 border-[var(--accent-ai)] px-1 font-sans font-semibold text-[var(--accent-ai)]">
+                      {blank}
+                    </span>
+                  )}
+                </React.Fragment>
+              ))}
+            </p>
+            {q.entry.meaning && (
+              <p className="text-sm text-[var(--accent-shu)]">意味：{q.entry.meaning}</p>
+            )}
+          </div>
+        );
+      }
       const segs = replaceWordWithKatakana(
         q.entry.example,
         q.entry.word,
@@ -483,11 +507,14 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                 className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm font-normal text-[var(--text-ink)]"
               >
                 <option value="">すべての章</option>
-                {chapters.map(([num, title]) => (
-                  <option key={num} value={num}>
-                    第{num}章　{title}
-                  </option>
-                ))}
+                {chapters.map(([num, title]) => {
+                  const defaultLabel = `第${num}章`;
+                  return (
+                    <option key={num} value={num}>
+                      {title && title !== defaultLabel ? `${defaultLabel}　${title}` : defaultLabel}
+                    </option>
+                  );
+                })}
               </select>
             </label>
 
@@ -525,7 +552,27 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
         </section>
       )}
 
-      {isFinished && (
+      {isFinished && sessionQuestions.length === 0 && (
+        <section className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
+          <h2 className="font-kyokasho text-xl font-semibold text-[var(--text-ink)]">
+            この条件で出題できる問題がありません
+          </h2>
+          <p className="mt-2 text-xs text-[var(--text-muted)]">
+            現在の語彙形式では「書き」の特訓をご利用ください。
+          </p>
+          <div className="mt-6 flex justify-center">
+            <button
+              type="button"
+              onClick={resetToSetup}
+              className="rounded-lg bg-[var(--accent-ai)] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--accent-ai-hover)] whitespace-nowrap"
+            >
+              別の特訓を選ぶ
+            </button>
+          </div>
+        </section>
+      )}
+
+      {isFinished && sessionQuestions.length > 0 && (
         <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
           <h2 className="font-kyokasho text-2xl font-semibold text-[var(--text-ink)]">
             特訓が終わりました
@@ -581,7 +628,9 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
             <div className="text-xs font-medium text-[var(--text-muted)]">
               {currentQuestion.mode === 'reading' && '下線部の熟語の読みをひらがなで答えてください。'}
               {currentQuestion.mode === 'writing' &&
-                `カタカナの部分に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`}
+                (currentQuestion.entry.katakana
+                  ? `カタカナの部分に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`
+                  : `空欄に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`)}
               {currentQuestion.mode === 'homophone' && 'カタカナの部分と同じ漢字を使う熟語を一つ選んでください。'}
               {currentQuestion.mode === 'typo' && '次の文の中に誤った表記が一箇所あります。誤っている語句を選んでください。'}
             </div>

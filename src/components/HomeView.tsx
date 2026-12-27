@@ -67,7 +67,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }> = [
     {
       title: '学び場を開く',
-      desc: `「${selectedEntry.word}」（${selectedEntry.reading}）の書き練習と書き順`,
+      desc: selectedEntry.reading
+        ? `「${selectedEntry.word}」（${selectedEntry.reading}）の書き練習と書き順`
+        : `「${selectedEntry.word}」の書き練習と書き順`,
       icon: <PenTool className="h-4 w-4 text-[var(--accent-ai)]" />,
       onClick: () => onNavigate('practice'),
     },

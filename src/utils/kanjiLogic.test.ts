@@ -174,11 +174,24 @@ test('cosine similarity and self-learning recognition fusion boost learned chara
 test('CSV round-trip and spreadsheet ID extraction work accurately', () => {
   const sample = KANJI_CATALOG.slice(0, 3);
   const csv = entriesToCsv(sample);
+  assert.equal(csv.split('\n')[0], '章,語彙,文（漢字）,語彙意味');
   const parsed = csvToEntries(csv);
   assert.equal(parsed.length, 3);
   assert.equal(parsed[0].kanji, '写');
   assert.equal(parsed[0].word, '写実');
-  assert.equal(parsed[0].fourCorner, '37127');
+  assert.equal(parsed[0].example, sample[0].example);
+  assert.equal(parsed[0].meaning, sample[0].meaning);
+
+  // Legacy 12-column format stays readable
+  const legacyCsv = [
+    '章,章題,漢字,熟語,読み,意味,例文,部首,部首名,総画,四角号碼,備考',
+    '1,自然と思索,写,写実,しゃじつ,ありのままの姿を忠実にうつし取ること。,彼は目の前の風景を写実的に描いた。,冖,わかんむり,5,37127,',
+  ].join('\n');
+  const legacyParsed = csvToEntries(legacyCsv);
+  assert.equal(legacyParsed.length, 1);
+  assert.equal(legacyParsed[0].kanji, '写');
+  assert.equal(legacyParsed[0].reading, 'しゃじつ');
+  assert.equal(legacyParsed[0].fourCorner, '37127');
 
   assert.equal(
     extractSpreadsheetId(
@@ -191,6 +204,40 @@ test('CSV round-trip and spreadsheet ID extraction work accurately', () => {
     '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms'
   );
   assert.equal(extractSpreadsheetId('invalid'), null);
+});
+
+test('4-column spreadsheet with chapter 0 parses accurately and builds writing prompts', () => {
+  const userCsv = [
+    '章,語彙,文（漢字）,語彙意味',
+    '0,示唆,この実験結果が示唆する事柄。,それとなくほのめかすこと',
+    '0,頻繁,事例が頻繁に発生する。,しばしば行われること',
+    '0,覆,山は新緑に覆われている。,一面に広がって全体を包む',
+    '0,膨大,膨大な時間をかけて完成した。,ふくれあがり大きくなること',
+  ].join('\r\n');
+
+  const parsed = csvToEntries(userCsv);
+  assert.equal(parsed.length, 4);
+  assert.equal(parsed[0].chapter, 0);
+  assert.equal(parsed[0].chapterTitle, '第0章');
+  assert.equal(parsed[0].word, '示唆');
+  assert.equal(parsed[0].kanji, '示');
+  assert.equal(parsed[0].reading, '');
+  assert.equal(parsed[0].example, 'この実験結果が示唆する事柄。');
+  assert.equal(parsed[0].meaning, 'それとなくほのめかすこと');
+  assert.equal(parsed[2].word, '覆');
+  assert.equal(parsed[2].kanji, '覆');
+
+  const chapter0Filtered = filterKanjiEntries(parsed, { chapter: 0 });
+  assert.equal(chapter0Filtered.length, 4);
+  assert.equal(filterKanjiEntries(parsed, { chapter: 1 }).length, 0);
+
+  const readQs = buildTrainingQuestions(parsed, 'reading', 0, 10);
+  assert.equal(readQs.length, 0);
+
+  const writeQs = buildTrainingQuestions(parsed, 'writing', 0, 10);
+  assert.equal(writeQs.length, 4);
+  assert.equal(writeQs[0].highlightToken, '＿＿');
+  assert.equal(writeQs[2].highlightToken, '＿');
 });
 
 test('splitWordChars, isKanjiChar, and judgeWordHandwritingCandidates evaluate compound words', () => {

@@ -138,14 +138,22 @@ export function sortKanjiEntries(
       case 'reading': {
         const ra = normalizeReading(a.reading);
         const rb = normalizeReading(b.reading);
+        if (!ra && !rb) return a.word.localeCompare(b.word, 'ja') * factor;
+        if (!ra) return 1;
+        if (!rb) return -1;
         cmp = ra.localeCompare(rb, 'ja');
         if (cmp === 0) cmp = a.strokes - b.strokes;
         return cmp * factor;
       }
 
       case 'fourCorner': {
-        const fa = a.fourCorner.padEnd(5, '0');
-        const fb = b.fourCorner.padEnd(5, '0');
+        const rawA = a.fourCorner.trim();
+        const rawB = b.fourCorner.trim();
+        if (!rawA && !rawB) return a.word.localeCompare(b.word, 'ja') * factor;
+        if (!rawA) return 1;
+        if (!rawB) return -1;
+        const fa = rawA.padEnd(5, '0');
+        const fb = rawB.padEnd(5, '0');
         cmp = fa.localeCompare(fb);
         if (cmp === 0) cmp = a.strokes - b.strokes;
         return cmp * factor;
@@ -183,7 +191,11 @@ export function filterKanjiEntries(
   const fc = (criteria.fourCornerPrefix ?? '').trim().replace(/[^0-9]/g, '');
 
   return entries.filter((entry) => {
-    if (criteria.chapter && entry.chapter !== criteria.chapter) {
+    if (
+      criteria.chapter !== null &&
+      criteria.chapter !== undefined &&
+      entry.chapter !== criteria.chapter
+    ) {
       return false;
     }
 
@@ -285,15 +297,18 @@ export function buildTrainingQuestions(
   chapterFilter: number | null = null,
   limit: number = 10
 ): TrainingQuestion[] {
-  const scoped = chapterFilter
-    ? entries.filter((e) => e.chapter === chapterFilter)
-    : entries;
+  const scoped =
+    chapterFilter !== null && chapterFilter !== undefined
+      ? entries.filter((e) => e.chapter === chapterFilter)
+      : entries;
 
   let pool: KanjiEntry[];
   if (mode === 'homophone') {
     pool = scoped.filter((e) => Boolean(e.homophone));
   } else if (mode === 'typo') {
     pool = scoped.filter((e) => Boolean(e.typo));
+  } else if (mode === 'reading') {
+    pool = scoped.filter((e) => e.reading.trim().length > 0);
   } else {
     pool = scoped;
   }
@@ -314,14 +329,22 @@ export function buildTrainingQuestions(
     }
 
     if (mode === 'writing') {
+      const katakanaToken = entry.katakana || hiraganaToKatakana(entry.reading);
+      const readingText = entry.reading ? `（${entry.reading}）` : '';
+      const metaParts = [
+        entry.radical ? `部首「${entry.radical}」` : '',
+        entry.strokes > 0 ? `${entry.strokes}画` : '',
+        entry.fourCorner ? `四角号碼 ${entry.fourCorner}` : '',
+      ].filter(Boolean);
+      const metaSuffix = metaParts.length > 0 ? `${metaParts.join('・')} です。` : '';
       return {
         id: `q-write-${entry.id}-${idx}`,
         mode,
         entry,
         prompt: entry.example,
         answer: entry.word,
-        highlightToken: entry.katakana || hiraganaToKatakana(entry.reading),
-        explanation: `正しくは「${entry.word}」（${entry.reading}）と書きます。部首「${entry.radical}」・${entry.strokes}画・四角号碼 ${entry.fourCorner} です。`,
+        highlightToken: katakanaToken || '＿'.repeat(splitWordChars(entry.word).length),
+        explanation: `正しくは「${entry.word}」${readingText}と書きます。${metaSuffix}`.trim(),
       };
     }
 
@@ -520,48 +543,162 @@ export function parseCsvLine(line: string): string[] {
 }
 
 /**
+ * ヘッダーセル文字列を正規化して比較しやすくする（空白・全角括弧の違いを吸収）
+ */
+function normalizeHeaderCell(raw: string): string {
+  return (raw ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[\s\u3000]/g, '')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .trim();
+}
+
+/**
  * スプレッドシートの2次元配列を KanjiEntry[] に変換する
+ * 対応形式:
+ * 1) 4列形式（既定）: 章, 語彙, 文（漢字）, 語彙意味
+ * 2) 従来12列形式（後方互換）: 章, 章題, 漢字, 熟語, 読み, 意味, 例文, 部首, 部首名, 総画, 四角号碼, 備考
  */
 export function sheetValuesToEntries(
   rows: string[][],
   source: 'sheet' | 'custom' = 'sheet'
 ): KanjiEntry[] {
   if (rows.length === 0) return [];
-  const first = rows[0].map((c) => (c ?? '').trim());
-  const hasHeader =
-    first.includes('漢字') || first.includes('熟語') || first.includes('章');
+
+  const firstNormalized = rows[0].map(normalizeHeaderCell);
+  const findCol = (aliases: string[]): number =>
+    firstNormalized.findIndex((h) => aliases.includes(h));
+
+  const headerTokens = [
+    '章',
+    '語彙',
+    '熟語',
+    '漢字',
+    '文(漢字)',
+    '文',
+    '例文',
+    '語彙意味',
+    '意味',
+    '読み',
+  ];
+  const hasHeader = firstNormalized.some((h) => headerTokens.includes(h));
   const dataRows = hasHeader ? rows.slice(1) : rows;
+
+  // Detect 4-column simple format vs legacy 12-column format
+  const colChapter = hasHeader ? findCol(['章']) : 0;
+  const colWord = hasHeader ? findCol(['語彙', '熟語']) : -1;
+  const colKanji = hasHeader ? findCol(['漢字', '代表字']) : -1;
+  const colExample = hasHeader ? findCol(['文(漢字)', '例文', '文']) : -1;
+  const colMeaning = hasHeader ? findCol(['語彙意味', '意味']) : -1;
+  const colReading = hasHeader ? findCol(['読み', 'よみ']) : -1;
+  const colChapterTitle = hasHeader ? findCol(['章題']) : -1;
+  const colRadical = hasHeader ? findCol(['部首']) : -1;
+  const colRadicalName = hasHeader ? findCol(['部首名']) : -1;
+  const colStrokes = hasHeader ? findCol(['総画', '画数']) : -1;
+  const colFourCorner = hasHeader ? findCol(['四角号碼']) : -1;
+  const colNote = hasHeader ? findCol(['備考']) : -1;
+
+  const isLegacyHeaderless = !hasHeader && rows[0].length >= 6;
+  const isLegacyHeader =
+    hasHeader && (colKanji >= 0 || colReading >= 0 || colChapterTitle >= 0);
+
+  const cell = (cols: string[], idx: number): string =>
+    idx >= 0 ? (cols[idx] ?? '').trim() : '';
 
   const entries: KanjiEntry[] = [];
   dataRows.forEach((cols, index) => {
-    const kanji = (cols[2] ?? '').trim();
-    const word = (cols[3] ?? '').trim();
-    if (!kanji && !word) return;
+    let chapterRaw = '';
+    let chapterTitleRaw = '';
+    let kanjiRaw = '';
+    let wordRaw = '';
+    let readingRaw = '';
+    let meaningRaw = '';
+    let exampleRaw = '';
+    let radicalRaw = '';
+    let radicalNameRaw = '';
+    let strokesRaw = '';
+    let fourCornerRaw = '';
+    let noteRaw = '';
 
-    const reading = (cols[4] ?? '').trim() || word;
-    const chapterNum = parseInt((cols[0] ?? '1').trim(), 10);
-    const strokesNum = parseInt((cols[9] ?? '0').trim(), 10);
-    const targetKanji = kanji || word[0];
-    const targetWord = word || kanji;
+    if (hasHeader && !isLegacyHeader) {
+      // 4-column (or custom header) format: 章, 語彙, 文（漢字）, 語彙意味
+      chapterRaw = cell(cols, colChapter >= 0 ? colChapter : 0);
+      wordRaw = cell(cols, colWord >= 0 ? colWord : 1);
+      exampleRaw = cell(cols, colExample >= 0 ? colExample : 2);
+      meaningRaw = cell(cols, colMeaning >= 0 ? colMeaning : 3);
+      readingRaw = cell(cols, colReading);
+      chapterTitleRaw = cell(cols, colChapterTitle);
+      radicalRaw = cell(cols, colRadical);
+      radicalNameRaw = cell(cols, colRadicalName);
+      strokesRaw = cell(cols, colStrokes);
+      fourCornerRaw = cell(cols, colFourCorner);
+      noteRaw = cell(cols, colNote);
+    } else if (isLegacyHeader) {
+      chapterRaw = cell(cols, colChapter);
+      chapterTitleRaw = cell(cols, colChapterTitle);
+      kanjiRaw = cell(cols, colKanji);
+      wordRaw = cell(cols, colWord);
+      readingRaw = cell(cols, colReading);
+      meaningRaw = cell(cols, colMeaning);
+      exampleRaw = cell(cols, colExample);
+      radicalRaw = cell(cols, colRadical);
+      radicalNameRaw = cell(cols, colRadicalName);
+      strokesRaw = cell(cols, colStrokes);
+      fourCornerRaw = cell(cols, colFourCorner);
+      noteRaw = cell(cols, colNote);
+    } else if (isLegacyHeaderless) {
+      chapterRaw = cell(cols, 0);
+      chapterTitleRaw = cell(cols, 1);
+      kanjiRaw = cell(cols, 2);
+      wordRaw = cell(cols, 3);
+      readingRaw = cell(cols, 4);
+      meaningRaw = cell(cols, 5);
+      exampleRaw = cell(cols, 6);
+      radicalRaw = cell(cols, 7);
+      radicalNameRaw = cell(cols, 8);
+      strokesRaw = cell(cols, 9);
+      fourCornerRaw = cell(cols, 10);
+      noteRaw = cell(cols, 11);
+    } else {
+      // Headerless 4-column fallback: 章, 語彙, 文（漢字）, 語彙意味
+      chapterRaw = cell(cols, 0);
+      wordRaw = cell(cols, 1);
+      exampleRaw = cell(cols, 2);
+      meaningRaw = cell(cols, 3);
+    }
+
+    if (!kanjiRaw && !wordRaw) return;
+
+    const targetWord = wordRaw || kanjiRaw;
+    const firstChar = splitWordChars(targetWord)[0] ?? targetWord;
+    const targetKanji = kanjiRaw || firstChar;
+    const parsedChapter = parseInt(chapterRaw, 10);
+    const chapterNum =
+      Number.isFinite(parsedChapter) && parsedChapter >= 0 ? parsedChapter : 0;
+    const parsedStrokes = parseInt(strokesRaw, 10);
+    const strokesNum =
+      Number.isFinite(parsedStrokes) && parsedStrokes > 0 ? parsedStrokes : 0;
+    const cleanFourCorner = fourCornerRaw.replace(/[^0-9]/g, '');
 
     entries.push({
-      id: `${source}-${index + 1}-${targetKanji}-${targetWord}`,
-      chapter: Number.isFinite(chapterNum) && chapterNum > 0 ? chapterNum : 1,
-      chapterTitle: (cols[1] ?? '').trim() || `第${Number.isFinite(chapterNum) && chapterNum > 0 ? chapterNum : 1}章`,
+      id: `${source}-${index + 1}-${chapterNum}-${targetWord}`,
+      chapter: chapterNum,
+      chapterTitle: chapterTitleRaw || `第${chapterNum}章`,
       kanji: targetKanji,
       word: targetWord,
-      reading,
-      katakana: hiraganaToKatakana(reading),
-      meaning: (cols[5] ?? '').trim() || '表計算から取り込まれた語彙',
-      example: (cols[6] ?? '').trim() || `${targetWord}を使った例文です。`,
-      radical: (cols[7] ?? '').trim() || '一',
-      radicalName: (cols[8] ?? '').trim() || 'いち',
-      radicalStrokes: 1,
-      strokes: Number.isFinite(strokesNum) && strokesNum > 0 ? strokesNum : 1,
-      fourCorner: (cols[10] ?? '').trim() || '00000',
-      onYomi: [hiraganaToKatakana(reading)],
+      reading: readingRaw,
+      katakana: readingRaw ? hiraganaToKatakana(readingRaw) : '',
+      meaning: meaningRaw || '',
+      example: exampleRaw || targetWord,
+      radical: radicalRaw,
+      radicalName: radicalNameRaw,
+      radicalStrokes: radicalRaw ? 1 : 0,
+      strokes: strokesNum,
+      fourCorner: cleanFourCorner,
+      onYomi: readingRaw ? [hiraganaToKatakana(readingRaw)] : [],
       kunYomi: [],
-      note: (cols[11] ?? '').trim() || undefined,
+      note: noteRaw || undefined,
       source,
     });
   });
@@ -570,36 +707,16 @@ export function sheetValuesToEntries(
 }
 
 /**
- * KanjiEntry[] をスプレッドシートの2次元配列（ヘッダー行つき）に変換する
+ * KanjiEntry[] をスプレッドシートの2次元配列（4列ヘッダー行つき）に変換する
+ * 形式: 章, 語彙, 文（漢字）, 語彙意味
  */
 export function entriesToSheetValues(entries: KanjiEntry[]): string[][] {
-  const header = [
-    '章',
-    '章題',
-    '漢字',
-    '熟語',
-    '読み',
-    '意味',
-    '例文',
-    '部首',
-    '部首名',
-    '総画',
-    '四角号碼',
-    '備考',
-  ];
+  const header = ['章', '語彙', '文（漢字）', '語彙意味'];
   const body = entries.map((e) => [
     String(e.chapter),
-    e.chapterTitle,
-    e.kanji,
     e.word,
-    e.reading,
-    e.meaning,
     e.example,
-    e.radical,
-    e.radicalName,
-    String(e.strokes),
-    e.fourCorner,
-    e.note ?? '',
+    e.meaning,
   ]);
   return [header, ...body];
 }
