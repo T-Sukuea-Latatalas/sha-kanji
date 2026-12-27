@@ -416,5 +416,42 @@ service cloud.firestore {
         ]);
       allow delete: if isValidId(entryId) && isAdmin();
     }
+
+    // ---- /adminConfig/security (Strictly admin-only; stores SHA-256 hashes only, never plaintext) ----
+    match /adminConfig/{docId} {
+      allow get: if isValidId(docId) && docId == 'security' && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && docId == 'security'
+        && isAdmin()
+        && incoming().keys().hasAll(['patternHash', 'passcodeHash', 'updatedByUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['patternHash', 'passcodeHash', 'updatedByUid', 'updatedAt'])
+        && incoming().patternHash is string
+        && incoming().patternHash.size() == 64
+        && incoming().passcodeHash is string
+        && incoming().passcodeHash.size() == 64
+        && incoming().updatedByUid is string
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && docId == 'security'
+        && isAdmin()
+        && incoming().keys().hasAll(['patternHash', 'passcodeHash', 'updatedByUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['patternHash', 'passcodeHash', 'updatedByUid', 'updatedAt'])
+        && incoming().patternHash is string
+        && incoming().patternHash.size() == 64
+        && incoming().passcodeHash is string
+        && incoming().passcodeHash.size() == 64
+        && incoming().updatedByUid is string
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'patternHash',
+          'passcodeHash',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(docId) && docId == 'security' && isAdmin();
+    }
   }
 }

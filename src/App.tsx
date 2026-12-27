@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  BarChart3,
   Home,
   ListOrdered,
-  Lock,
   LogOut,
   Menu,
   Moon,
@@ -68,17 +68,21 @@ import {
 } from './utils/studyStats';
 import { OnboardingGate } from './components/OnboardingGate';
 import { HomeView } from './components/HomeView';
+import { AnalyticsView } from './components/AnalyticsView';
 import { PracticeView } from './components/PracticeView';
 import { IndexView } from './components/IndexView';
 import { TrainingView } from './components/TrainingView';
 import { SettingsView } from './components/SettingsView';
-import { VocabManagerView } from './components/VocabManagerView';
+import { AdminView } from './components/AdminView';
+import { AdminAuthGate } from './components/AdminAuthGate';
+import { ADMIN_SESSION_TIMEOUT_MS, appendAdminAuditLog } from './utils/adminAuth';
 
 const VOCAB_STORAGE_KEY = 'sha_active_vocab_v1';
 const VOCAB_VERSION_KEY = 'sha_vocab_version_v1';
 
 const BASE_MAIN_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'ホーム', icon: Home },
+  { id: 'analytics', label: '軌跡', icon: BarChart3 },
   { id: 'practice', label: '学び場', icon: PenTool },
   { id: 'training', label: '特訓', icon: Target },
   { id: 'index', label: '索引', icon: ListOrdered },
@@ -161,9 +165,84 @@ export default function App() {
   const profileSyncTimerRef = useRef<number | null>(null);
   const lastFetchedVocabVersionRef = useRef<number>(loadSavedVocabVersion());
 
+  // Hidden Admin Console state (no sidebar button; unlocked via 5-tap 写。 or Ctrl+Shift+Alt+A + 3-stage auth)
+  const [adminGateOpen, setAdminGateOpen] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const secretTapTimestampsRef = useRef<number[]>([]);
+  const adminLockTimerRef = useRef<number | null>(null);
+
   const isDark = settings.themeMode === 'dark';
   const isLeftHanded = settings.handedness === 'left';
   const isAdmin = isAdminUser(user);
+
+  const handleLockAdmin = () => {
+    setAdminUnlocked(false);
+    setAdminGateOpen(false);
+    if (adminLockTimerRef.current !== null) {
+      window.clearTimeout(adminLockTimerRef.current);
+      adminLockTimerRef.current = null;
+    }
+    setActiveTab((cur) => (cur === 'admin' || cur === 'vocab' ? 'home' : cur));
+    if (user?.email) {
+      appendAdminAuditLog('管理画面をロック', user.email);
+    }
+  };
+
+  const handleSecretBrandTap = () => {
+    const now = Date.now();
+    const recent = [...secretTapTimestampsRef.current.filter((t) => now - t < 3500), now];
+    secretTapTimestampsRef.current = recent;
+    if (recent.length >= 5) {
+      secretTapTimestampsRef.current = [];
+      if (adminUnlocked && isAdmin) {
+        setActiveTab('admin');
+      } else {
+        setAdminGateOpen(true);
+      }
+      return true;
+    }
+    return false;
+  };
+
+  // Keyboard shortcut fallback (Ctrl+Shift+Alt+A) for desktop
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (adminUnlocked && isAdmin) {
+          setActiveTab('admin');
+        } else {
+          setAdminGateOpen(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [adminUnlocked, isAdmin]);
+
+  // Auto-lock admin mode after inactivity timeout
+  useEffect(() => {
+    if (!adminUnlocked) return;
+    const resetTimer = () => {
+      if (adminLockTimerRef.current !== null) {
+        window.clearTimeout(adminLockTimerRef.current);
+      }
+      adminLockTimerRef.current = window.setTimeout(() => {
+        setAdminUnlocked(false);
+        setActiveTab((cur) => (cur === 'admin' || cur === 'vocab' ? 'home' : cur));
+      }, ADMIN_SESSION_TIMEOUT_MS);
+    };
+    resetTimer();
+    const events = ['pointerdown', 'keydown'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      if (adminLockTimerRef.current !== null) {
+        window.clearTimeout(adminLockTimerRef.current);
+        adminLockTimerRef.current = null;
+      }
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [adminUnlocked]);
 
   // Startup Firestore connectivity check
   useEffect(() => {
@@ -512,6 +591,8 @@ export default function App() {
     setProfileRegistered(false);
     setCloudProfileLoaded(true);
     setAuthNotice(null);
+    setAdminUnlocked(false);
+    setAdminGateOpen(false);
     setActiveTab('home');
   };
 
@@ -585,7 +666,10 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => handleNavigate('home')}
+              onClick={() => {
+                const triggered = handleSecretBrandTap();
+                if (!triggered) handleNavigate('home');
+              }}
               title="写。ホーム"
               aria-label="写。ホームへ"
               className={`block rounded-lg text-left transition-opacity hover:opacity-85 ${
@@ -723,38 +807,6 @@ export default function App() {
 
           <button
             type="button"
-            title="語彙管理"
-            aria-label="語彙管理"
-            onClick={() => handleNavigate('vocab')}
-            className={`flex w-full items-center rounded-lg py-2.5 text-sm font-medium transition-all duration-200 whitespace-nowrap ${
-              collapsed ? 'justify-center px-0' : 'justify-between px-3 gap-2'
-            } ${
-              activeTab === 'vocab'
-                ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
-            }`}
-          >
-            <span
-              className={`inline-flex items-center ${collapsed ? 'gap-0' : 'gap-3'}`}
-            >
-              <Lock className="h-4 w-4 shrink-0" />
-              <span
-                className={`overflow-hidden transition-all duration-200 ${
-                  collapsed ? 'max-w-0 opacity-0' : 'max-w-[120px] opacity-100'
-                }`}
-              >
-                語彙管理
-              </span>
-            </span>
-            {!collapsed && (
-              <span className="text-[10px] text-[var(--text-muted)]">
-                {isAdmin && accessToken ? '管理者' : '鍵'}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             title={isDark ? 'ライトモードにする' : 'ダークモードにする'}
             aria-label={isDark ? 'ライトモードにする' : 'ダークモードにする'}
             onClick={handleToggleThemeQuick}
@@ -801,9 +853,13 @@ export default function App() {
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-4 backdrop-blur-xs lg:hidden">
         {isLeftHanded ? (
           <>
-            <span className="font-kyokasho text-xl font-semibold text-[var(--text-ink)]">
+            <button
+              type="button"
+              onClick={handleSecretBrandTap}
+              className="font-kyokasho text-xl font-semibold text-[var(--text-ink)] select-none"
+            >
               写。
-            </span>
+            </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -823,9 +879,13 @@ export default function App() {
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
-            <span className="font-kyokasho text-xl font-semibold text-[var(--text-ink)]">
+            <button
+              type="button"
+              onClick={handleSecretBrandTap}
+              className="font-kyokasho text-xl font-semibold text-[var(--text-ink)] select-none"
+            >
               写。
-            </span>
+            </button>
           </>
         )}
       </header>
@@ -871,9 +931,9 @@ export default function App() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <main
-            className={`mx-auto w-full flex-1 px-4 py-8 transition-[max-width] duration-300 sm:px-6 lg:px-10 ${
-              sidebarOpen ? 'max-w-5xl' : 'max-w-6xl'
-            }`}
+            className={`mx-auto w-full flex-1 px-4 transition-[max-width] duration-300 sm:px-6 lg:px-10 ${
+              activeTab === 'settings' ? 'py-4 lg:py-6' : 'py-8'
+            } ${sidebarOpen ? 'max-w-5xl' : 'max-w-6xl'}`}
           >
             {activeTab === 'home' && (
               <HomeView
@@ -883,6 +943,15 @@ export default function App() {
                 studyLogs={studyLogs}
                 learnedTotal={learnedSamples.length}
                 onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeTab === 'analytics' && (
+              <AnalyticsView
+                entries={entries}
+                studyLogs={studyLogs}
+                learnedSamples={learnedSamples}
+                onPickEntry={handlePickEntry}
               />
             )}
 
@@ -926,8 +995,8 @@ export default function App() {
               <SettingsView settings={settings} onChange={handleSettingsChange} />
             )}
 
-            {activeTab === 'vocab' && (
-              <VocabManagerView
+            {(activeTab === 'admin' || activeTab === 'vocab') && adminUnlocked && isAdmin && (
+              <AdminView
                 entries={entries}
                 onEntriesChange={handleEntriesChange}
                 onResetBuiltin={handleResetBuiltin}
@@ -942,19 +1011,36 @@ export default function App() {
                 onSignIn={handleAdminSheetsSignIn}
                 onSignOut={handleGoogleSignOut}
                 onTokenExpired={handleTokenExpired}
+                onLockAdmin={handleLockAdmin}
               />
             )}
           </main>
 
-          <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-            <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:px-6 lg:px-10">
-              <span className="font-kyokasho text-sm font-semibold text-[var(--text-ink)]">
-                写。
-              </span>
-            </div>
-          </footer>
+          {activeTab !== 'settings' && (
+            <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+              <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:px-6 lg:px-10">
+                <span className="font-kyokasho text-sm font-semibold text-[var(--text-ink)]">
+                  写。
+                </span>
+              </div>
+            </footer>
+          )}
         </div>
       </div>
+
+      {/* Hidden Multi-Stage Admin Auth Gate */}
+      <AdminAuthGate
+        open={adminGateOpen}
+        user={user}
+        isSigningIn={isSigningIn}
+        onClose={() => setAdminGateOpen(false)}
+        onSignInAdmin={handleAdminSheetsSignIn}
+        onUnlocked={() => {
+          setAdminGateOpen(false);
+          setAdminUnlocked(true);
+          setActiveTab('admin');
+        }}
+      />
     </div>
   );
 }

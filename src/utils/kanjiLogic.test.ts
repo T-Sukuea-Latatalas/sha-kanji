@@ -240,6 +240,35 @@ test('4-column spreadsheet with chapter 0 parses accurately and builds writing p
   assert.equal(writeQs[2].highlightToken, '＿');
 });
 
+test('multi-word vocabulary cells and bracketed example words extract and replace accurately', () => {
+  const multiCsv = [
+    '章,語彙,文（漢字）,語彙意味',
+    '0,覆、絡,山は新緑に覆われ、複雑な事情が絡む。,包むことと結びつくこと',
+    '0,,この実験結果が【示唆】する【頻繁】な事柄。,ほのめかしと頻度',
+  ].join('\n');
+
+  const parsed = csvToEntries(multiCsv);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].word, '覆、絡');
+  assert.equal(parsed[0].kanji, '覆');
+  assert.equal(parsed[1].word, '示唆、頻繁');
+  assert.equal(parsed[1].example, 'この実験結果が示唆する頻繁な事柄。');
+  assert.equal(parsed[1].kanji, '示');
+
+  // Judge accepts multi-word with or without delimiter
+  assert.equal(judgeWritingAnswer('覆絡', parsed[0]), true);
+  assert.equal(judgeWritingAnswer('覆、絡', parsed[0]), true);
+  assert.equal(judgeWritingAnswer('覆 絡', parsed[0]), true);
+  assert.equal(judgeWritingAnswer('絡覆', parsed[0]), false);
+
+  // Example highlighting extracts both words
+  const segs = splitExampleByWord(parsed[0].example, parsed[0].word);
+  assert.deepEqual(
+    segs.filter((s) => s.isTarget).map((s) => s.text),
+    ['覆', '絡']
+  );
+});
+
 test('splitWordChars, isKanjiChar, and judgeWordHandwritingCandidates evaluate compound words', () => {
   assert.deepEqual(splitWordChars(' 写実 '), ['写', '実']);
   assert.equal(isKanjiChar('写'), true);

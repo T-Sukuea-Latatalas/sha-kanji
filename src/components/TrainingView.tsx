@@ -12,10 +12,15 @@ import {
   buildTrainingQuestions,
   judgeReadingAnswer,
   judgeWritingAnswer,
-  replaceWordWithKatakana,
+  replaceWordsWithKatakana,
   resolveSelectedCandidate,
+  splitVocabWords,
   splitWordChars,
 } from '../utils/kanjiLogic';
+import {
+  getCachedWordKatakana,
+  resolveWordsKatakana,
+} from '../utils/readingResolver';
 import { KanjiCanvas, KanjiCanvasHandle, KanjiSquareSize } from './KanjiCanvas';
 import { recognizeHandwriting } from '../utils/handwritingEngine';
 
@@ -83,20 +88,108 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     [entries]
   );
 
+  const [resolvedKatakanaMap, setResolvedKatakanaMap] = useState<Record<string, Record<string, string>>>({});
+  const [resolvingKatakana, setResolvingKatakana] = useState(false);
+
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
-      splitWordChars(e.word).forEach((ch) => set.add(ch));
+      splitVocabWords(e.word).forEach((w) => {
+        splitWordChars(w).forEach((ch) => set.add(ch));
+      });
     });
     return Array.from(set);
   }, [entries]);
 
   const currentQuestion = sessionQuestions[currentIndex] ?? null;
-  const currentWordChars = useMemo(
-    () => (currentQuestion ? splitWordChars(currentQuestion.entry.word) : []),
+  const currentWords = useMemo(
+    () => (currentQuestion ? splitVocabWords(currentQuestion.entry.word) : []),
     [currentQuestion]
   );
+  const currentWordSlots = useMemo(
+    () =>
+      currentWords.flatMap((word, wordIdx) =>
+        splitWordChars(word).map((ch, charInWordIdx) => ({
+          ch,
+          word,
+          wordIdx,
+          charInWordIdx,
+        }))
+      ),
+    [currentWords]
+  );
+  const currentWordChars = useMemo(
+    () => currentWordSlots.map((s) => s.ch),
+    [currentWordSlots]
+  );
   const isFinished = started && currentIndex >= sessionQuestions.length;
+
+  // Automatically resolve katakana readings for writing mode (and prefetch next question)
+  useEffect(() => {
+    if (!started || !currentQuestion || currentQuestion.mode !== 'writing') return;
+    let alive = true;
+    const q = currentQuestion;
+    const words = splitVocabWords(q.entry.word);
+    if (words.length === 0) return;
+
+    // 1. Apply instant cached / built-in readings synchronously when available
+    const instant: Record<string, string> = {};
+    let allInstant = true;
+    for (const w of words) {
+      const explicit = words.length === 1 ? q.entry.katakana || q.entry.reading : '';
+      const hit = getCachedWordKatakana(w, q.entry.example, explicit);
+      if (hit) {
+        instant[w] = hit;
+      } else {
+        allInstant = false;
+      }
+    }
+    if (Object.keys(instant).length > 0) {
+      setResolvedKatakanaMap((prev) => ({
+        ...prev,
+        [q.id]: { ...(prev[q.id] ?? {}), ...instant },
+      }));
+    }
+
+    // 2. Fetch missing readings via free CORS kanjiapi.dev dictionary
+    if (!allInstant) {
+      setResolvingKatakana(true);
+      resolveWordsKatakana(words, q.entry.example, q.entry.reading)
+        .then((fetched) => {
+          if (!alive) return;
+          if (Object.keys(fetched).length > 0) {
+            setResolvedKatakanaMap((prev) => ({
+              ...prev,
+              [q.id]: { ...(prev[q.id] ?? {}), ...fetched },
+            }));
+          }
+        })
+        .finally(() => {
+          if (alive) setResolvingKatakana(false);
+        });
+    } else {
+      setResolvingKatakana(false);
+    }
+
+    // 3. Background prefetch next question
+    const nextQ = sessionQuestions[currentIndex + 1];
+    if (nextQ && nextQ.mode === 'writing') {
+      const nextWords = splitVocabWords(nextQ.entry.word);
+      void resolveWordsKatakana(nextWords, nextQ.entry.example, nextQ.entry.reading).then(
+        (fetched) => {
+          if (!alive || Object.keys(fetched).length === 0) return;
+          setResolvedKatakanaMap((prev) => ({
+            ...prev,
+            [nextQ.id]: { ...(prev[nextQ.id] ?? {}), ...fetched },
+          }));
+        }
+      );
+    }
+
+    return () => {
+      alive = false;
+    };
+  }, [started, currentQuestion, currentIndex, sessionQuestions]);
 
   const cancelAllOcrTimers = useCallback(() => {
     Object.values(ocrTimersRef.current).forEach((timerId) => {
@@ -321,7 +414,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
       const predictedWord = chosenChars.join('');
       setPredictedWordText(predictedWord);
       setTextAnswer(predictedWord);
-      recordOutcome(predictedWord === currentQuestion.entry.word);
+      recordOutcome(predictedWord === currentWordChars.join(''));
     } finally {
       setIsRecognizing(false);
     }
@@ -350,52 +443,52 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
     clearAllCanvases();
   };
 
+  const getQuestionKatakanaMap = (q: TrainingQuestion): Record<string, string> => {
+    const words = splitVocabWords(q.entry.word);
+    const cached: Record<string, string> = {};
+    for (const w of words) {
+      const explicit = words.length === 1 ? q.entry.katakana || q.entry.reading : '';
+      const hit = getCachedWordKatakana(w, q.entry.example, explicit);
+      if (hit) cached[w] = hit;
+    }
+    return { ...cached, ...(resolvedKatakanaMap[q.id] ?? {}) };
+  };
+
   const renderPromptContent = (q: TrainingQuestion) => {
     if (q.mode === 'writing') {
-      const hasKatakana = Boolean(q.entry.katakana.trim());
-      if (!hasKatakana) {
-        const parts = q.entry.example.split(q.entry.word);
-        const blank = '＿'.repeat(splitWordChars(q.entry.word).length);
-        return (
-          <div className="space-y-2">
-            <p className="font-kyokasho text-2xl leading-relaxed text-[var(--text-ink)]">
-              {parts.map((part, i) => (
-                <React.Fragment key={i}>
-                  {part}
-                  {i < parts.length - 1 && (
-                    <span className="mx-0.5 border-b-2 border-[var(--accent-ai)] px-1 font-sans font-semibold text-[var(--accent-ai)]">
-                      {blank}
-                    </span>
-                  )}
-                </React.Fragment>
-              ))}
-            </p>
-            {q.entry.meaning && (
-              <p className="text-sm text-[var(--accent-shu)]">意味：{q.entry.meaning}</p>
-            )}
-          </div>
-        );
-      }
-      const segs = replaceWordWithKatakana(
-        q.entry.example,
-        q.entry.word,
-        q.entry.katakana
-      );
+      const words = splitVocabWords(q.entry.word);
+      const kataMap = getQuestionKatakanaMap(q);
+      const segs = replaceWordsWithKatakana(q.entry.example, words, kataMap);
+      const anyKata = words.some((w) => Boolean(kataMap[w]));
       return (
-        <p className="font-kyokasho text-2xl leading-relaxed text-[var(--text-ink)]">
-          {segs.map((seg, i) =>
-            seg.isTarget ? (
-              <span
-                key={i}
-                className="mx-0.5 border-b-2 border-[var(--accent-ai)] px-1 font-sans font-semibold text-[var(--accent-ai)]"
-              >
-                {seg.text}
-              </span>
-            ) : (
-              <span key={i}>{seg.text}</span>
-            )
+        <div className="space-y-2">
+          <p
+            data-testid="training-writing-prompt"
+            className="font-kyokasho text-2xl leading-relaxed text-[var(--text-ink)]"
+          >
+            {segs.map((seg, i) =>
+              seg.isTarget ? (
+                <span
+                  key={i}
+                  className="mx-0.5 border-b-2 border-[var(--accent-ai)] px-1 font-sans font-semibold text-[var(--accent-ai)]"
+                >
+                  {seg.text}
+                </span>
+              ) : (
+                <span key={i}>{seg.text}</span>
+              )
+            )}
+            {resolvingKatakana && !anyKata && (
+              <Loader2
+                className="ml-2 inline-block h-4 w-4 animate-spin text-[var(--text-muted)]"
+                aria-label="読みを取得中"
+              />
+            )}
+          </p>
+          {q.entry.meaning && (
+            <p className="text-sm text-[var(--accent-shu)]">意味：{q.entry.meaning}</p>
           )}
-        </p>
+        </div>
       );
     }
 
@@ -627,10 +720,18 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
           <div className="space-y-3">
             <div className="text-xs font-medium text-[var(--text-muted)]">
               {currentQuestion.mode === 'reading' && '下線部の熟語の読みをひらがなで答えてください。'}
-              {currentQuestion.mode === 'writing' &&
-                (currentQuestion.entry.katakana
+              {currentQuestion.mode === 'writing' && (() => {
+                const kataMap = getQuestionKatakanaMap(currentQuestion);
+                const hasAnyKata = currentWords.some((w) => Boolean(kataMap[w]));
+                if (currentWords.length > 1) {
+                  return hasAnyKata
+                    ? `カタカナの部分に入る ${currentWords.length} つの語彙（合計 ${currentWordChars.length}文字）を答えてください。`
+                    : `空欄に入る ${currentWords.length} つの語彙（合計 ${currentWordChars.length}文字）を答えてください。`;
+                }
+                return hasAnyKata
                   ? `カタカナの部分に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`
-                  : `空欄に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`)}
+                  : `空欄に入る正しい語彙（${currentWordChars.length}文字）を答えてください。`;
+              })()}
               {currentQuestion.mode === 'homophone' && 'カタカナの部分と同じ漢字を使う熟語を一つ選んでください。'}
               {currentQuestion.mode === 'typo' && '次の文の中に誤った表記が一箇所あります。誤っている語句を選んでください。'}
             </div>
@@ -824,6 +925,11 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                             </div>
                           ) : null;
 
+                          const slot = currentWordSlots[idx];
+                          const cellLabel =
+                            currentWords.length > 1 && slot
+                              ? `${slot.wordIdx + 1}語目 ${slot.charInWordIdx + 1}文字目`
+                              : `${idx + 1}文字目`;
                           return (
                             <KanjiCanvas
                               key={`${currentQuestion.id}-cell-${idx}`}
@@ -834,7 +940,7 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                               squareSize={trainingSquareSize}
                               sideContent={sideContent}
                               active={idx === activeCellIdx}
-                              cellLabel={`${idx + 1}文字目`}
+                              cellLabel={cellLabel}
                               darkMode={darkMode}
                               sizeLabel={`解答の ${idx + 1} 文字目を書く升目`}
                               onInteract={() => setActiveCellIdx(idx)}
@@ -991,7 +1097,15 @@ export const TrainingView: React.FC<TrainingViewProps> = ({
                 </p>
               )}
               <p className="text-sm leading-relaxed text-[var(--text-ink)]">
-                {currentQuestion.explanation}
+                {currentQuestion.mode === 'writing' && !currentQuestion.entry.reading
+                  ? (() => {
+                      const kataMap = getQuestionKatakanaMap(currentQuestion);
+                      const summary = currentWords
+                        .map((w) => (kataMap[w] ? `${w}（${kataMap[w]}）` : w))
+                        .join('・');
+                      return `正しくは「${summary}」と書きます。`;
+                    })()
+                  : currentQuestion.explanation}
               </p>
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <button

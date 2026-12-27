@@ -16,6 +16,7 @@ import { StrokeOrderViewer } from './StrokeOrderViewer';
 import {
   resolveSelectedCandidate,
   splitExampleByWord,
+  splitVocabWords,
   splitWordChars,
 } from '../utils/kanjiLogic';
 import {
@@ -24,8 +25,11 @@ import {
   recordLearnedSample,
 } from '../utils/handwritingEngine';
 import { resolveCharMetadata } from '../data/charMetadata';
-import { detectFourCornerForKanji } from '../utils/fourCornerDetector';
-import { loadStrokeAnimationData } from '../utils/kanjiVgLoader';
+import {
+  AutoCharMetadata,
+  getCachedAutoCharMetadata,
+  resolveAutoCharMetadata,
+} from '../utils/charMetaResolver';
 
 interface PracticeViewProps {
   entries: KanjiEntry[];
@@ -76,11 +80,24 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   const [charResults, setCharResults] = useState<Record<number, CharRecognitionResult>>({});
   const [selectedChars, setSelectedChars] = useState<Record<number, string>>({});
   const [dynamicCharMeta, setDynamicCharMeta] = useState<
-    Record<string, { strokes: number; fourCorner: string }>
+    Record<string, AutoCharMetadata>
   >({});
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
-  const wordChars = useMemo(() => splitWordChars(selectedEntry.word), [selectedEntry.word]);
+  const vocabWords = useMemo(() => splitVocabWords(selectedEntry.word), [selectedEntry.word]);
+  const wordSlots = useMemo(
+    () =>
+      vocabWords.flatMap((word, wordIdx) =>
+        splitWordChars(word).map((ch, charInWordIdx) => ({
+          ch,
+          word,
+          wordIdx,
+          charInWordIdx,
+        }))
+      ),
+    [vocabWords]
+  );
+  const wordChars = useMemo(() => wordSlots.map((s) => s.ch), [wordSlots]);
   const safeActiveIdx = Math.min(activeCharIndex, Math.max(0, wordChars.length - 1));
   const activeChar = wordChars[safeActiveIdx] ?? '';
 
@@ -96,41 +113,41 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   );
   const activeMeta = useMemo(() => {
     if (activeBaseMeta.isExact) return activeBaseMeta;
-    const dyn = dynamicCharMeta[activeChar];
+    const dyn = dynamicCharMeta[activeChar] ?? getCachedAutoCharMetadata(activeChar);
     if (!dyn) return activeBaseMeta;
     return {
       ...activeBaseMeta,
+      radical: dyn.radical || activeBaseMeta.radical,
+      radicalName: dyn.radicalName || activeBaseMeta.radicalName,
+      radicalStrokes: dyn.radicalStrokes || activeBaseMeta.radicalStrokes,
       strokes: dyn.strokes || activeBaseMeta.strokes,
       fourCorner: dyn.fourCorner || activeBaseMeta.fourCorner,
     };
   }, [activeBaseMeta, dynamicCharMeta, activeChar]);
 
   useEffect(() => {
-    if (!activeChar || activeBaseMeta.isExact || dynamicCharMeta[activeChar]) return;
+    if (!activeChar || activeBaseMeta.isExact) return;
+    if (dynamicCharMeta[activeChar] || getCachedAutoCharMetadata(activeChar)) return;
     let alive = true;
-    Promise.all([
-      loadStrokeAnimationData(activeChar).catch(() => null),
-      detectFourCornerForKanji(activeChar, entries).catch(() => null),
-    ]).then(([strokeData, fcData]) => {
-      if (!alive) return;
+    void resolveAutoCharMetadata(activeChar).then((resolved) => {
+      if (!alive || resolved.source === 'none') return;
       setDynamicCharMeta((prev) => ({
         ...prev,
-        [activeChar]: {
-          strokes: strokeData?.outlines.length ?? 0,
-          fourCorner: fcData?.code ?? '',
-        },
+        [activeChar]: resolved,
       }));
     });
     return () => {
       alive = false;
     };
-  }, [activeChar, activeBaseMeta.isExact, dynamicCharMeta, entries]);
+  }, [activeChar, activeBaseMeta.isExact, dynamicCharMeta]);
 
   // Include every character across all vocabulary words for instant template matching
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
-      splitWordChars(e.word).forEach((ch) => set.add(ch));
+      splitVocabWords(e.word).forEach((w) => {
+        splitWordChars(w).forEach((ch) => set.add(ch));
+      });
     });
     return Array.from(set);
   }, [entries]);
@@ -594,6 +611,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                     </div>
                   ) : null;
 
+                  const slot = wordSlots[idx];
+                  const cellLabel =
+                    vocabWords.length > 1 && slot
+                      ? `${slot.wordIdx + 1}語目 ${slot.charInWordIdx + 1}文字目`
+                      : `${idx + 1}文字目`;
                   return (
                     <KanjiCanvas
                       key={`${selectedEntry.id}-${idx}-${ch}`}
@@ -604,7 +626,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                       squareSize={squareSize}
                       sideContent={sideContent}
                       active={idx === safeActiveIdx}
-                      cellLabel={`${idx + 1}文字目`}
+                      cellLabel={cellLabel}
                       watermarkChar={ch}
                       watermarkOpacity={showWatermark ? watermarkOpacity : 0}
                       showDiagonals={showDiagonals}

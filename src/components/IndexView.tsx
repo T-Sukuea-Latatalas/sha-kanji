@@ -20,7 +20,9 @@ import {
 import {
   filterKanjiEntries,
   getUnicodeHex,
+  katakanaToHiragana,
   sortKanjiEntries,
+  splitVocabWords,
   splitWordChars,
 } from '../utils/kanjiLogic';
 import {
@@ -30,7 +32,21 @@ import {
 } from '../utils/fourCornerDetector';
 import { KanjiCanvas, KanjiCanvasHandle } from './KanjiCanvas';
 import { recognizeHandwriting } from '../utils/handwritingEngine';
-import { resolveCharMetadata } from '../data/charMetadata';
+import {
+  getRadicalInfo,
+  normalizeRadicalChar,
+  resolveCharMetadata,
+} from '../data/charMetadata';
+import {
+  AutoCharMetadata,
+  getCachedAutoCharMetadata,
+  resolveAutoCharMetadataBatch,
+} from '../utils/charMetaResolver';
+import {
+  getCachedWordKatakana,
+  resolveWordKatakana,
+} from '../utils/readingResolver';
+import { expandEntriesForIndex } from '../utils/indexExpansion';
 
 interface IndexViewProps {
   entries: KanjiEntry[];
@@ -95,23 +111,164 @@ export const IndexView: React.FC<IndexViewProps> = ({
     };
   }, []);
 
-  // Always align radical, radicalStrokes, strokes, fourCorner, and Unicode in the index to the word's FIRST character
+  // Expand multi-word spreadsheet entries (e.g. "覆、絡") into separate cards strictly for IndexView
+  const expandedItems = useMemo(() => expandEntriesForIndex(entries), [entries]);
+
+  const [autoCharMetaMap, setAutoCharMetaMap] = useState<Record<string, AutoCharMetadata>>({});
+  const [autoReadingMap, setAutoReadingMap] = useState<Record<string, string>>({});
+  const [isAutoDetecting, setIsAutoDetecting] = useState(false);
+
+  // Auto-detect missing radical, stroke count, Four-Corner code (for ALL chars of each word), and reading
+  useEffect(() => {
+    const missingCharsSet = new Set<string>();
+    const missingReadingItems: typeof expandedItems = [];
+
+    for (const item of expandedItems) {
+      for (const ch of item.allChars) {
+        const baseMeta = resolveCharMetadata(ch, item.entry, entries);
+        const hasAllCharMeta =
+          Boolean(baseMeta.radical && baseMeta.radical !== '—') &&
+          baseMeta.strokes > 0 &&
+          Boolean(baseMeta.fourCorner);
+
+        if (!hasAllCharMeta) {
+          const cached = getCachedAutoCharMetadata(ch);
+          if (!cached) {
+            missingCharsSet.add(ch);
+          }
+        }
+      }
+
+      if (!item.explicitReading && item.word) {
+        const cachedReading = getCachedWordKatakana(item.word, item.rawEntry.example, '');
+        if (!cachedReading) {
+          missingReadingItems.push(item);
+        }
+      }
+    }
+
+    const missingChars = Array.from(missingCharsSet);
+    if (missingChars.length === 0 && missingReadingItems.length === 0) {
+      setIsAutoDetecting(false);
+      return;
+    }
+
+    let alive = true;
+    setIsAutoDetecting(true);
+
+    const charTask =
+      missingChars.length > 0
+        ? resolveAutoCharMetadataBatch(missingChars, 6).then((resolved) => {
+            if (!alive || Object.keys(resolved).length === 0) return;
+            setAutoCharMetaMap((prev) => ({ ...prev, ...resolved }));
+          })
+        : Promise.resolve();
+
+    const readingTask =
+      missingReadingItems.length > 0
+        ? (async () => {
+            const out: Record<string, string> = {};
+            const concurrency = 4;
+            let cursor = 0;
+            const workers = Array.from(
+              { length: Math.min(concurrency, missingReadingItems.length) },
+              async () => {
+                while (cursor < missingReadingItems.length) {
+                  const item = missingReadingItems[cursor++];
+                  const kata = await resolveWordKatakana(item.word, item.rawEntry.example, '');
+                  if (kata) {
+                    out[item.key] = katakanaToHiragana(kata);
+                  }
+                }
+              }
+            );
+            await Promise.all(workers);
+            if (!alive || Object.keys(out).length === 0) return;
+            setAutoReadingMap((prev) => ({ ...prev, ...out }));
+          })()
+        : Promise.resolve();
+
+    void Promise.allSettled([charTask, readingTask]).finally(() => {
+      if (alive) setIsAutoDetecting(false);
+    });
+
+    return () => {
+      alive = false;
+    };
+  }, [expandedItems, entries]);
+
+  // Sorting/grouping strictly follows character #1, while card body displays metadata for ALL characters (2nd+ included)
   const indexedEntries = useMemo(() => {
-    return entries.map((entry) => {
-      const firstChar = splitWordChars(entry.word)[0] ?? entry.kanji;
-      const meta = resolveCharMetadata(firstChar, entry, entries);
+    const resolveSingleCharInfo = (ch: string, entryForMeta: KanjiEntry) => {
+      const meta = resolveCharMetadata(ch, entryForMeta, entries);
+      const autoMeta = autoCharMetaMap[ch] ?? getCachedAutoCharMetadata(ch);
+      const rawRadical =
+        (meta.radical !== '—' ? meta.radical : '') ||
+        autoMeta?.radical ||
+        (entryForMeta.kanji === ch && entryForMeta.radical !== '—' ? entryForMeta.radical : '');
+      const normalizedRadical = normalizeRadicalChar(rawRadical);
+      const radInfo = normalizedRadical ? getRadicalInfo(normalizedRadical) : null;
+
       return {
-        ...entry,
-        kanji: firstChar,
-        radical: meta.radical !== '—' ? meta.radical : entry.radical,
-        radicalName: meta.radicalName || entry.radicalName,
-        radicalStrokes: meta.radicalStrokes > 0 ? meta.radicalStrokes : entry.radicalStrokes,
-        strokes: meta.strokes > 0 ? meta.strokes : entry.strokes,
-        fourCorner: meta.fourCorner || entry.fourCorner,
-        _raw: entry,
+        char: ch,
+        radical: normalizedRadical,
+        radicalName:
+          meta.radicalName ||
+          autoMeta?.radicalName ||
+          radInfo?.name ||
+          (entryForMeta.kanji === ch ? entryForMeta.radicalName : ''),
+        radicalStrokes:
+          meta.radicalStrokes > 0
+            ? meta.radicalStrokes
+            : autoMeta?.radicalStrokes ||
+              radInfo?.strokes ||
+              (entryForMeta.kanji === ch ? entryForMeta.radicalStrokes : 0),
+        strokes:
+          meta.strokes > 0
+            ? meta.strokes
+            : autoMeta?.strokes || (entryForMeta.kanji === ch ? entryForMeta.strokes : 0),
+        fourCorner:
+          meta.fourCorner ||
+          autoMeta?.fourCorner ||
+          (entryForMeta.kanji === ch ? entryForMeta.fourCorner : ''),
+        unicode: getUnicodeHex(ch),
+      };
+    };
+
+    return expandedItems.map((item) => {
+      const charInfos = item.allChars.map((ch) => resolveSingleCharInfo(ch, item.entry));
+      const firstInfo = charInfos[0] ?? resolveSingleCharInfo(item.firstChar, item.entry);
+
+      let resolvedReading = item.explicitReading;
+      if (!resolvedReading) {
+        if (autoReadingMap[item.key]) {
+          resolvedReading = autoReadingMap[item.key];
+        } else {
+          const cachedKata = getCachedWordKatakana(item.word, item.rawEntry.example, '');
+          if (cachedKata) {
+            resolvedReading = katakanaToHiragana(cachedKata);
+          }
+        }
+      }
+
+      return {
+        ...item.entry,
+        kanji: item.firstChar,
+        reading: resolvedReading,
+        katakana: item.entry.katakana || resolvedReading,
+        radical: firstInfo.radical,
+        radicalName: firstInfo.radicalName,
+        radicalStrokes: firstInfo.radicalStrokes,
+        strokes: firstInfo.strokes,
+        fourCorner: firstInfo.fourCorner,
+        _cardKey: item.key,
+        _wordIdx: item.wordIdx,
+        _wordCount: item.wordCount,
+        _charInfos: charInfos,
+        _raw: item.rawEntry,
       };
     });
-  }, [entries]);
+  }, [expandedItems, entries, autoCharMetaMap, autoReadingMap]);
 
   const uniqueRadicals = useMemo(
     () =>
@@ -128,7 +285,9 @@ export const IndexView: React.FC<IndexViewProps> = ({
   const knownKanjiList = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((e) => {
-      splitWordChars(e.word).forEach((ch) => set.add(ch));
+      splitVocabWords(e.word).forEach((w) => {
+        splitWordChars(w).forEach((ch) => set.add(ch));
+      });
     });
     return Array.from(set);
   }, [entries]);
@@ -301,8 +460,14 @@ export const IndexView: React.FC<IndexViewProps> = ({
   return (
     <div className="space-y-6">
       <section className="flex flex-col justify-between gap-4 border-b border-[var(--border-hairline)] pb-5 md:flex-row md:items-end">
-        <div>
+        <div className="flex items-baseline gap-3">
           <h1 className="font-kyokasho text-3xl font-semibold text-[var(--text-ink)]">索引</h1>
+          {isAutoDetecting && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              自動検出中…
+            </span>
+          )}
         </div>
 
         <button
@@ -668,7 +833,7 @@ export const IndexView: React.FC<IndexViewProps> = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {items.map((entry) => (
                   <button
-                    key={entry.id}
+                    key={entry._cardKey}
                     type="button"
                     data-testid={`index-card-${entry.word}`}
                     onClick={() => onPickEntry(entry._raw)}
@@ -687,28 +852,46 @@ export const IndexView: React.FC<IndexViewProps> = ({
                     <p className="text-xs leading-relaxed text-[var(--text-muted)] line-clamp-2">
                       {entry.meaning}
                     </p>
-                    <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[var(--text-muted)]">
-                      {entry.radical && entry.radical !== '—' && (
-                        <>
-                          <span>部首 {entry.radical}</span>
-                          <span aria-hidden="true">·</span>
-                        </>
-                      )}
-                      {entry.strokes > 0 && (
-                        <>
-                          <span className="tabular-nums">{entry.strokes}画</span>
-                          <span aria-hidden="true">·</span>
-                        </>
-                      )}
-                      {entry.fourCorner && (
-                        <>
-                          <span className="font-mono tabular-nums">{entry.fourCorner}</span>
-                          <span aria-hidden="true">·</span>
-                        </>
-                      )}
-                      <span className="font-mono tabular-nums">
-                        {getUnicodeHex(entry.kanji)}
-                      </span>
+                    <div className="mt-auto space-y-1 border-t border-[var(--border-hairline)] pt-2">
+                      {entry._charInfos.map((info, ci) => (
+                        <div
+                          key={`${entry._cardKey}-c${ci}`}
+                          className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${
+                            ci === 0 ? 'text-[var(--text-ink)]/80' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {entry._charInfos.length > 1 && (
+                            <span
+                              className={`inline-flex h-4 w-4 items-center justify-center rounded font-kyokasho text-[10px] font-semibold ${
+                                ci === 0
+                                  ? 'bg-[var(--accent-ai-soft)] text-[var(--accent-ai)]'
+                                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {info.char}
+                            </span>
+                          )}
+                          {info.radical && info.radical !== '—' && (
+                            <>
+                              <span>部首 {info.radical}</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {info.strokes > 0 && (
+                            <>
+                              <span className="tabular-nums">{info.strokes}画</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {info.fourCorner && (
+                            <>
+                              <span className="font-mono tabular-nums">{info.fourCorner}</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span className="font-mono tabular-nums">{info.unicode}</span>
+                        </div>
+                      ))}
                     </div>
                   </button>
                 ))}

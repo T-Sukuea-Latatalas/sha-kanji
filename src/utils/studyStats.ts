@@ -109,14 +109,16 @@ export interface DaySummary extends DailyStudyRecord {
   isToday: boolean;
 }
 
-export function getLast7DaysSummary(
+export function getRecentDaysSummary(
   logs: Record<string, DailyStudyRecord>,
+  days: number = 7,
   todayDate: Date = new Date()
 ): DaySummary[] {
+  const safeDays = Math.max(1, Math.min(90, Math.floor(days)));
   const todayKey = getLocalDateKey(todayDate);
   const result: DaySummary[] = [];
 
-  for (let offset = 6; offset >= 0; offset--) {
+  for (let offset = safeDays - 1; offset >= 0; offset--) {
     const dt = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() - offset);
     const key = getLocalDateKey(dt);
     const rec = logs[key] ?? createEmptyDay(key);
@@ -130,6 +132,51 @@ export function getLast7DaysSummary(
   }
 
   return result;
+}
+
+export function getLast7DaysSummary(
+  logs: Record<string, DailyStudyRecord>,
+  todayDate: Date = new Date()
+): DaySummary[] {
+  return getRecentDaysSummary(logs, 7, todayDate);
+}
+
+export interface StudyTotals {
+  activeDays: number;
+  totalPractice: number;
+  totalTrainingAnswered: number;
+  totalTrainingCorrect: number;
+  totalLearned: number;
+  accuracyPercent: number | null;
+}
+
+export function computeStudyTotals(logs: Record<string, DailyStudyRecord>): StudyTotals {
+  let activeDays = 0;
+  let totalPractice = 0;
+  let totalTrainingAnswered = 0;
+  let totalTrainingCorrect = 0;
+  let totalLearned = 0;
+
+  for (const rec of Object.values(logs)) {
+    const actions = rec.practiceCount + rec.trainingAnswered + rec.learnedCount;
+    if (actions > 0) activeDays += 1;
+    totalPractice += rec.practiceCount;
+    totalTrainingAnswered += rec.trainingAnswered;
+    totalTrainingCorrect += rec.trainingCorrect;
+    totalLearned += rec.learnedCount;
+  }
+
+  return {
+    activeDays,
+    totalPractice,
+    totalTrainingAnswered,
+    totalTrainingCorrect,
+    totalLearned,
+    accuracyPercent:
+      totalTrainingAnswered > 0
+        ? Math.round((totalTrainingCorrect / totalTrainingAnswered) * 100)
+        : null,
+  };
 }
 
 export function getStudyStreakDays(

@@ -56,6 +56,100 @@ export interface SentenceSegment {
   isTarget: boolean;
 }
 
+const VOCAB_WORD_DELIMITER_RE = /[、,，/／・;；|｜\r\n\s\u3000]+/;
+
+/**
+ * 語彙欄の文字列を複数単語に分割する（区切り：、 , / ／ ・ 空白 改行など）
+ */
+export function splitVocabWords(rawWord: string): string[] {
+  const cleaned = (rawWord ?? '').trim();
+  if (!cleaned) return [];
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const part of cleaned.split(VOCAB_WORD_DELIMITER_RE)) {
+    const token = part.trim();
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    words.push(token);
+  }
+  return words;
+}
+
+/**
+ * 例文内の【】・「」・『』で囲まれた複数語彙を抽出する
+ */
+export function extractBracketedWordsFromExample(example: string): string[] {
+  const text = (example ?? '').trim();
+  if (!text) return [];
+  const seen = new Set<string>();
+  const found: string[] = [];
+  const regex = /[【「『]([^【】「」『』]{1,20})[】」』]/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const token = match[1].trim();
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    found.push(token);
+  }
+  return found;
+}
+
+/**
+ * 例文から【】などの囲み記号だけを取り除いた文を返す
+ */
+export function stripBracketMarkers(example: string): string {
+  return (example ?? '').replace(/[【】]/g, '');
+}
+
+/**
+ * 例文の中で複数の語彙をそれぞれ区間分割して返す（長い語句を優先して重複一致を防止）
+ */
+export function splitExampleByWords(
+  example: string,
+  words: string[],
+  replacements?: Record<string, string>
+): SentenceSegment[] {
+  const cleanWords = words.map((w) => w.trim()).filter(Boolean);
+  if (!example || cleanWords.length === 0) {
+    return [{ text: example, isTarget: false }];
+  }
+
+  // Build ordered list sorted by word length descending for greedy matching
+  const indexedWords = cleanWords
+    .map((word, targetIndex) => ({ word, targetIndex }))
+    .sort((a, b) => b.word.length - a.word.length);
+
+  const segments: SentenceSegment[] = [];
+  let cursor = 0;
+  let plainBuf = '';
+
+  const flushPlain = () => {
+    if (plainBuf.length > 0) {
+      segments.push({ text: plainBuf, isTarget: false });
+      plainBuf = '';
+    }
+  };
+
+  while (cursor < example.length) {
+    const hit = indexedWords.find(({ word }) => example.startsWith(word, cursor));
+    if (hit) {
+      flushPlain();
+      const repl = replacements?.[hit.word];
+      segments.push({
+        text: repl !== undefined && repl !== '' ? repl : hit.word,
+        isTarget: true,
+      });
+      cursor += hit.word.length;
+    } else {
+      plainBuf += example[cursor];
+      cursor += 1;
+    }
+  }
+  flushPlain();
+
+  return segments.length > 0 ? segments : [{ text: example, isTarget: false }];
+}
+
 /**
  * 例文の中で指定熟語（word）の部分だけをカタカナ表記（katakana）に置き換えて分割配列で返す
  */
@@ -65,43 +159,31 @@ export function replaceWordWithKatakana(
   katakana?: string
 ): SentenceSegment[] {
   const targetKata = katakana && katakana.trim() ? katakana.trim() : word;
-  if (!word || !example.includes(word)) {
-    return [{ text: example, isTarget: false }];
-  }
-
-  const parts = example.split(word);
-  const segments: SentenceSegment[] = [];
-  parts.forEach((part, idx) => {
-    if (part.length > 0) {
-      segments.push({ text: part, isTarget: false });
-    }
-    if (idx < parts.length - 1) {
-      segments.push({ text: targetKata, isTarget: true });
-    }
-  });
-  return segments;
+  return splitExampleByWords(example, [word], { [word]: targetKata });
 }
 
 /**
- * 例文の中で指定語彙（word）をカタカナに置換せず、そのまま強調区間として分割配列で返す
+ * 例文の中で指定語彙（word / 複数語彙）をカタカナに置換せず、そのまま強調区間として分割配列で返す
  */
 export function splitExampleByWord(example: string, word: string): SentenceSegment[] {
-  const target = (word ?? '').trim();
-  if (!target || !example.includes(target)) {
-    return [{ text: example, isTarget: false }];
-  }
+  const targets = splitVocabWords(word);
+  return splitExampleByWords(example, targets);
+}
 
-  const parts = example.split(target);
-  const segments: SentenceSegment[] = [];
-  parts.forEach((part, idx) => {
-    if (part.length > 0) {
-      segments.push({ text: part, isTarget: false });
-    }
-    if (idx < parts.length - 1) {
-      segments.push({ text: target, isTarget: true });
-    }
-  });
-  return segments;
+/**
+ * 例文の中で複数語彙をそれぞれのカタカナ表記（未確定時は空欄＿）に置換して返す
+ */
+export function replaceWordsWithKatakana(
+  example: string,
+  words: string[],
+  katakanaByWord: Record<string, string>
+): SentenceSegment[] {
+  const replacements: Record<string, string> = {};
+  for (const w of words) {
+    const kata = katakanaByWord[w]?.trim();
+    replacements[w] = kata || '＿'.repeat(splitWordChars(w).length);
+  }
+  return splitExampleByWords(example, words, replacements);
 }
 
 /**
@@ -244,12 +326,15 @@ export function judgeReadingAnswer(input: string, correctReading: string): boole
 }
 
 /**
- * 書きの正誤判定（語彙完全一致）
+ * 書きの正誤判定（単一・複数語彙の区切り記号や空白揺れを吸収）
  */
 export function judgeWritingAnswer(input: string, entry: KanjiEntry): boolean {
-  const cleaned = input.trim().replace(/[\s\u3000]/g, '');
-  if (!cleaned) return false;
-  return cleaned === entry.word;
+  const cleanedInput = input.trim().replace(new RegExp(VOCAB_WORD_DELIMITER_RE.source, 'g'), '');
+  const cleanedTarget = entry.word
+    .trim()
+    .replace(new RegExp(VOCAB_WORD_DELIMITER_RE.source, 'g'), '');
+  if (!cleanedInput || !cleanedTarget) return false;
+  return cleanedInput === cleanedTarget;
 }
 
 /**
@@ -668,11 +753,16 @@ export function sheetValuesToEntries(
       meaningRaw = cell(cols, 3);
     }
 
-    if (!kanjiRaw && !wordRaw) return;
+    const bracketedFromExample = extractBracketedWordsFromExample(exampleRaw);
+    const parsedWords = wordRaw ? splitVocabWords(wordRaw) : bracketedFromExample;
+    if (!kanjiRaw && parsedWords.length === 0) return;
 
-    const targetWord = wordRaw || kanjiRaw;
-    const firstChar = splitWordChars(targetWord)[0] ?? targetWord;
+    const normalizedWords = parsedWords.length > 0 ? parsedWords : [kanjiRaw];
+    const targetWord = normalizedWords.join('、');
+    const firstWord = normalizedWords[0];
+    const firstChar = splitWordChars(firstWord)[0] ?? firstWord;
     const targetKanji = kanjiRaw || firstChar;
+    const cleanExample = exampleRaw ? stripBracketMarkers(exampleRaw) : targetWord;
     const parsedChapter = parseInt(chapterRaw, 10);
     const chapterNum =
       Number.isFinite(parsedChapter) && parsedChapter >= 0 ? parsedChapter : 0;
@@ -690,7 +780,7 @@ export function sheetValuesToEntries(
       reading: readingRaw,
       katakana: readingRaw ? hiraganaToKatakana(readingRaw) : '',
       meaning: meaningRaw || '',
-      example: exampleRaw || targetWord,
+      example: cleanExample,
       radical: radicalRaw,
       radicalName: radicalNameRaw,
       radicalStrokes: radicalRaw ? 1 : 0,

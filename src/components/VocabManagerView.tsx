@@ -19,8 +19,11 @@ import { KanjiEntry, LearnedSample, PendingSheetAction, SheetMetadata } from '..
 import {
   csvToEntries,
   entriesToCsv,
+  extractBracketedWordsFromExample,
   extractSpreadsheetId,
   hiraganaToKatakana,
+  splitVocabWords,
+  stripBracketMarkers,
 } from '../utils/kanjiLogic';
 import { detectFourCornerForKanji } from '../utils/fourCornerDetector';
 import {
@@ -500,29 +503,37 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
 
   const handleAddEntry = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = newWord.trim();
-    const r = newReading.trim();
-    if (!w) return;
+    const exampleRaw = newExample.trim();
+    const parsedWords = newWord.trim()
+      ? splitVocabWords(newWord)
+      : extractBracketedWordsFromExample(exampleRaw);
+    if (parsedWords.length === 0) return;
 
-    const leadChar = Array.from(w)[0] || '一';
+    const w = parsedWords.join('、');
+    const r = newReading.trim();
+    const leadChar = Array.from(parsedWords[0])[0] || '一';
+    const chapterNum =
+      Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0
+        ? parseInt(newChapter, 10)
+        : 0;
     const entry: KanjiEntry = {
       id: `custom-${Date.now()}`,
-      chapter: Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0 ? parseInt(newChapter, 10) : 0,
+      chapter: chapterNum,
       chapterTitle:
-        (Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0
-          ? `第${parseInt(newChapter, 10)}章`
-          : newChapterTitle),
+        Number.isFinite(parseInt(newChapter, 10)) && parseInt(newChapter, 10) >= 0
+          ? `第${chapterNum}章`
+          : newChapterTitle,
       kanji: leadChar,
       word: w,
-      reading: r || w,
-      katakana: hiraganaToKatakana(r || w),
-      meaning: newMeaning.trim() || '追加した語彙',
-      example: newExample.trim() || `${w}を使った例文です。`,
-      radical: newRadical.trim() || '一',
-      radicalName: newRadical.trim() || '未指定',
-      radicalStrokes: 1,
-      strokes: Math.max(1, parseInt(newStrokes, 10) || 1),
-      fourCorner: newFourCorner.trim().replace(/[^0-9]/g, '') || '00000',
+      reading: r,
+      katakana: r ? hiraganaToKatakana(r) : '',
+      meaning: newMeaning.trim() || '',
+      example: exampleRaw ? stripBracketMarkers(exampleRaw) : w,
+      radical: newRadical.trim(),
+      radicalName: newRadical.trim(),
+      radicalStrokes: newRadical.trim() ? 1 : 0,
+      strokes: parseInt(newStrokes, 10) > 0 ? parseInt(newStrokes, 10) : 0,
+      fourCorner: newFourCorner.trim().replace(/[^0-9]/g, ''),
       onYomi: r ? [hiraganaToKatakana(r)] : [],
       kunYomi: [],
       source: 'custom',
@@ -834,7 +845,7 @@ export const VocabManagerView: React.FC<VocabManagerViewProps> = ({
               手元の表計算（CSV）と語彙追加
             </h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              列：章・語彙・文（漢字）・語彙意味
+              列：章・語彙・文（漢字）・語彙意味（「、」区切りで複数語彙／例文の【語彙】からも抽出）
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

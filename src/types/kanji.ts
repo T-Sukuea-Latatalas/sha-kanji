@@ -1,9 +1,11 @@
 export type NavTab =
   | 'home'
+  | 'analytics'
   | 'practice'
   | 'index'
   | 'training'
   | 'settings'
+  | 'admin'
   | 'vocab';
 
 export type ThemeMode = 'light' | 'dark';
